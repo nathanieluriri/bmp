@@ -200,6 +200,9 @@ struct Slot {
     token_ok: bool,
     accepted: bool,
     resumed: bool,
+    /// This device is in the trust store and presented the identity key that was
+    /// approved for it, so it must never be asked to pair again.
+    trusted: bool,
     created: Instant,
     last_rx: Instant,
     packets: u64,
@@ -643,9 +646,15 @@ impl Hub {
             stream_id: rand::random::<u32>().max(1),
             codec: codec_id,
             token_ok: false,
-            // A trusted device that reconnects is not asked twice.
+            // A trusted device that reconnects is not asked twice. A live reconnect (an
+            // existing slot in this process) is accepted straight away; a device coming
+            // back after a hub restart has no slot to resume, so it is accepted in
+            // on_sealed once its PairConfirm proves it still holds the session key.
+            // Gating trust on `resumed` alone left such a device neither accepted nor
+            // pending: nobody could approve it and it timed out (acceptance criterion 7).
             accepted: trusted && resumed,
             resumed,
+            trusted,
             created: Instant::now(),
             last_rx: Instant::now(),
             packets: 0,
@@ -759,6 +768,14 @@ impl Hub {
                             // When pairing is required the entry *stays* in the list,
                             // because the key proof is exactly what makes it safe to
                             // show the user as "ready to allow".
+                            inner.pending.remove(&dev);
+                        } else if slot.trusted && !slot.accepted {
+                            // Already approved in an earlier run: the trust store is
+                            // the user's decision, so there is nothing left to click.
+                            // The confirm token is still required, so a device that
+                            // cannot derive this session's key never gets to play.
+                            slot.accepted = true;
+                            ready_now = true;
                             inner.pending.remove(&dev);
                         }
                     } else {
