@@ -1,0 +1,30 @@
+[package]
+name = "bmp-bridge"
+description = "Narrow flutter_rust_bridge API over the BMP audio engine and networking core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# cdylib/staticlib are what the Flutter apps link; `lib` keeps the same API usable
+# from the Rust tests and from bmp-cli.
+[lib]
+name = "bmp_bridge"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+bmp-common = { workspace = true }
+bmp-audio-engine = { workspace = true, features = ["device"] }
+bmp-networking = { workspace = true }
+flutter_rust_bridge = "=2.13.0"
+tokio = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+bmp-common = { workspace = true }
+
+# `flutter_rust_bridge`'s own macro tests a `cfg(frb_expand)` that only its crate
+# declares, so the consumer has to say the name is expected.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

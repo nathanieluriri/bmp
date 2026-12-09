@@ -1,0 +1,344 @@
+# BMP testing guide and what has actually been proven
+
+Two audiences:
+
+- **§A** is the record of what was machine-verified in a headless Linux container
+  (rustc 1.99.1, Flutter 3.50.2 / Dart 3.14.2, no `/dev/snd`, no Bluetooth radio,
+  no Windows). Each claim names the command and the observed numbers.
+- **§B** is the checklist that can only be run on real hardware. It maps to the
+  eight acceptance criteria in spec §13 one by one.
+
+---
+
+## A. How to run the suites
+
+### 1. Rust
+
+```sh
+cargo test --workspace                 # 183 tests
+cargo build --release -p bmp-cli       # must be warning-free
+```
+
+Result on the delivered tree:
+
+```
+bmp-audio-engine     65 passed  (unit)  + 15 passed (integration)
+bmp-common           26 passed  (unit)  + 28 passed (integration)
+bmp-networking       34 passed  (unit)  + 15 passed (integration)
+bmp-bridge, bmp-cli   no test targets (the bridge is exercised through Dart)
+                     183 passed; 0 failed; 0 warnings
+```
+
+Coverage worth reading before you trust any of this — real test names:
+
+- `bmp-common` (54) — crypto, protocol and identity:
+  `both_peers_derive_the_same_session` (both message-crossing orders),
+  `man_in_the_middle_changes_the_sas`,
+  `sas_is_six_digits_and_peers_show_the_same_number`,
+  `tampered_ciphertext_fails_authentication`,
+  `replay_of_an_old_packet_still_decrypts_but_seq_exposes_it`,
+  `nonce_is_unique_per_sequence_under_the_same_key`,
+  `a_third_party_key_cannot_open_the_stream`,
+  `wrong_session_id_is_rejected_before_decryption`,
+  `handshake_refuses_a_peer_claiming_our_role`,
+  `known_peer_with_a_replaced_key_is_flagged`,
+  `identity_persists_and_reloads_with_the_same_public_key`,
+  `header_roundtrips` / `detects_single_bit_header_corruption`,
+  `apply_gain_sanitises_nan_and_scales`.
+- `bmp-audio-engine` (80) — graph, mixer, jitter, sinks:
+  `each_source_has_its_own_volume_and_mute`,
+  `mute_keeps_the_endpoint_alive_so_windows_audio_still_plays` (acceptance
+  criterion 5 as a unit test), `master_gain_applies_after_mixing`,
+  `normalize_prevents_overload_for_two_full_scale_sources`,
+  `softclip_never_exceeds_full_scale`,
+  `nan_from_a_corrupt_source_cannot_reach_the_device`, `two_sources_sum`,
+  `removing_a_source_silences_it_without_stopping_the_output`,
+  `a_device_at_another_rate_is_resampled_and_reported`,
+  `upsampling_doubles_length` / `downsampling_halves_length`,
+  `plays_in_sequence_order_regardless_of_arrival`,
+  `holes_are_concealed_instead_of_stalling`, `late_packets_are_dropped`,
+  `duplicates_are_dropped_not_replayed`,
+  `a_burst_that_stops_is_played_out_completely`, `starts_only_after_prefill`,
+  `file_sink_counts_underruns_and_pads_with_silence`,
+  `file_sink_writes_a_readable_wav_on_finish`,
+  `sine_is_continuous_across_block_boundaries`,
+  `enumeration_never_panics_without_hardware`,
+  `device_sink_fails_gracefully_without_a_backend`,
+  `audio_fed_into_the_engine_reaches_the_sink_unchanged`.
+- `bmp-networking` (49) — pairing, consent, transport, discovery, codecs:
+  `a_phone_pairs_and_goes_live_without_any_ui_input`,
+  `a_required_approval_blocks_the_stream_until_somebody_presses_allow`,
+  `denying_a_pairing_ends_it_and_leaves_the_hub_clean`,
+  `a_known_device_with_a_new_identity_key_is_refused`,
+  `a_source_reported_as_trusted_survives_a_hub_restart`,
+  `goodbye_releases_the_slot_and_reconnect_resumes_it`,
+  `a_live_reconnect_reuses_the_slot_and_flushes_stale_audio`,
+  `a_silent_source_is_timed_out_and_can_come_back`,
+  `a_second_source_is_refused_when_the_hub_is_full`,
+  `encoded_audio_crosses_the_wire_and_reaches_the_engine`,
+  `every_audio_datagram_on_the_wire_is_sealed`,
+  `unauthenticated_audio_is_dropped_and_stays_silent`,
+  `selection_prefers_opus_and_falls_back_to_pcm`,
+  `pcm_fallback_also_reaches_the_engine`,
+  `opus_decodes_a_missing_packet_as_concealment`,
+  `opus_round_trips_and_stays_under_the_mtu_target`,
+  `pcm16_is_lossless_within_one_lsb`,
+  `a_truncated_message_is_an_error_not_a_panic`,
+  `an_announce_carries_the_service_instance_address_and_port`.
+
+### 2. Dart / Flutter
+
+```sh
+export PATH="$PATH:/opt/flutter/bin"                       # wherever Flutter lives
+
+# `flutter test` needs the project's own directory as cwd (it refuses to run from a
+# workspace root: "No pubspec.yaml file found"). `flutter analyze` does take paths.
+(cd packages/bmp_bridge && flutter test)   #   36 passed
+(cd apps/desktop        && flutter test)   #   16 passed
+(cd apps/mobile         && flutter test)   #   23 passed
+flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge   # No issues found!
+```
+
+Result on the delivered tree: **75 passed, 0 failed**, and analyze clean.
+
+75 Dart tests, all runnable with **no native library present** — every one of them
+injects the fake bridge from `packages/bmp_bridge/lib/testing.dart`.
+
+- `packages/bmp_bridge` (36) — DTO parsing from the generated shapes, `BigInt` ↔
+  `u64` handling, `Uint32List` sample-rate lists, counter access
+  (`CounterAccess`, `EngineCounterAccess`), gain/mute state derivation, formatting
+  helpers, error mapping from the bridge's string errors.
+- `apps/desktop` (16) — hub start/stop button state, startup-error banner, device
+  dropdown + refresh (device list is a *separate* scan from the hub state, so
+  `mountHub` must call both `startPolling()` and `refreshDevices()`), pending
+  allow/deny rows keyed by device id, per-peer card with gain slider and mute, kick
+  / forget menu, stats card contents (packets, KB, underruns, peak), the
+  "no devices yet" empty state, and the recording notice.
+- `apps/mobile` (23) — `decodePcm16` and `peakOf`, capture lifecycle
+  (`startCapture` → `grant` → blocks flowing → `stopCapture`), the method-call
+  contract on `bmp.local.bmp/{capture,audio,net}`, hub list parsing and
+  `splitHub` address handling, connect → "waiting for approval" → SAS display →
+  "live", rejection and lost-connection states, disconnect ordering, the buffer
+  warning, and the stats panel.
+
+Two gotchas worth knowing before adding widget tests here: never call
+`pumpAndSettle` (the poll timers make it hang — use 4–6 `pump(10 ms)` steps), and a
+mock stream handler's `onListen` callback must be a **block** that returns void;
+returning the sink breaks the reply codec.
+
+### 3. End-to-end pipeline, in-process (`selftest`)
+
+```sh
+./target/release/bmp-cli selftest --ms 800
+```
+
+```
+BMP 0.1.0 self-test, 800 ms of audio per path
+  codecs: opus, pcm-s16, aes-256-gcm
+  PASS Opus: 680 datagrams, 680 received, 332160 output frames, peak 0.543, 0.0 ms latency
+  PASS PcmS16: 720 datagrams, 720 received, 351360 output frames, peak 0.500, 0.0 ms latency
+  PASS offline render: 800 ms of WAV to bmp-selftest-tone.wav, 35040 frames, peak 0.500
+ALL CHECKS PASSED
+```
+
+This is the entire receive path — socket, decrypt, jitter queue, decode, resample,
+mix, gain, meter — minus the sound card, with zero packet loss between two in-process
+endpoints.
+
+### 4. End-to-end pipeline, two real processes over UDP (the important one)
+
+Pairing consent is driven for real: the hub is fed `a 1` on stdin ~4 s after start,
+exactly as the UI's "Allow" button would.
+
+```sh
+mkfifo cmd && ( (sleep 4; echo "a 1"; sleep 20) > cmd & )
+bmp-cli hub --port 48099 --record hub.wav --seconds 18 --stats-ms 2000 < cmd &
+bmp-cli source --hub 127.0.0.1:48099 --hz 440 --ms 9000
+```
+
+Observed hub log:
+
+```
+  identity: created at /tmp/rectest/bmp-hub.key
+  fingerprint  : 7723-0C5D-9532-32E1
+  peers 1 (1 streaming)  awaiting approval 0  rx 904 pkts / 150 KB  auth-fail 0
+    rectest source  db0ed0fb3da2fe3b  opus  802 pk  97145 B  384960 frames in  last rx 2 ms
+[INFO bmp_networking::hub] bmp hub: source said goodbye
+--- hub stopped ---
+  peers 0  packets 904  bytes 150 KB  auth failures 0  rejected 0
+  recorded 18000 ms to hub.wav (peak 0.419)
+```
+
+Observed source output:
+
+```
+  live: opus codec, 188 byte datagrams, stream 2007988251
+  sent 900 blocks in 9.00 s  (150 KB, 137 kbit/s, 66.3 us per block encode)
+  said goodbye
+```
+
+Then `hub.wav` was parsed and analysed with a standalone script
+(48 kHz / stereo / f32, 864 000 frames, exactly 18.000 s):
+
+| Measurement | Result | Meaning |
+|---|---|---|
+| Non-silent 10 ms windows in the active region | **893 of 893** | the source sent 900 blocks and the rendered audio is contiguous |
+| Silent gaps **inside** the active region | **0** (longest 0 ms) | no underrun, no dropout, no pacing hiccup |
+| Active region | 4.09 s → 13.02 s | starts ~0 s after approval, stops at "goodbye" |
+| Window peak level | mean 0.405, min 0.393, max 0.419 | flat; no fades or clipped bursts |
+| Global peak | 0.419 | ≈ −7.5 dBFS, matches a 0.4-amplitude sine |
+| Dominant frequency (4 s DFT scan, 0.05 Hz refine) | **440.00 Hz** | the received tone *is* the transmitted tone |
+| Energy at 220 Hz / 880 Hz | 5.8 / 1.4 vs 13 112 at 440 Hz | no sub-harmonic or aliasing products |
+
+The silent-10 ms-window metric is what the record-pacing fix in `hub_async`
+(`rust/bmp-cli/src/main.rs`, 10 ms render steps) buys: before it, recording rendered
+in large chunks and the WAV had gaps that looked like dropouts. `hub --record` also
+prints `FAIL: the recording is silent` and exits non-zero if nothing reached the
+engine — confirmed by running the same command **without** approving the peer:
+
+```
+  peers 0 (0 streaming)  awaiting approval 1  rx 2 pkts / 0 KB  auth-fail 0
+[INFO bmp_networking::hub] bmp hub: a source timed out; releasing its slot
+  recorded 8000 ms to n.wav (peak 0.000)
+  FAIL: the recording is silent — no audio reached the engine.
+error: wire protocol error: recorded silence
+```
+
+and `auth-fail 0 / rejected 0` in that run's stats, with the pending request timing
+out on its own (`a source timed out; releasing its slot`). So consent is genuinely
+enforced, not merely displayed.
+
+### 5. Windows binary, cross-compiled
+
+```sh
+cargo check --target x86_64-pc-windows-gnu -p bmp-bridge        # Finished, 0 warnings
+RUSTFLAGS="-l ssp" cargo build --release --target x86_64-pc-windows-gnu -p bmp-bridge
+```
+
+→ `target/x86_64-pc-windows-gnu/release/bmp_bridge.dll`, PE32+ executable
+(console) x86-64, 5 783 665 bytes, exporting exactly these 14 symbols:
+
+```
+frb_init_frb_dart_api_dl
+frb_get_rust_content_hash
+frb_pde_ffi_dispatcher_primary
+frb_pde_ffi_dispatcher_sync
+frb_free_wire_sync_rust2dart_dco
+frb_free_wire_sync_rust2dart_sse
+frb_rust_vec_u8_new
+frb_rust_vec_u8_free
+frb_rust_vec_u8_resize
+frb_dart_opaque_dart2rust_encode
+frb_dart_opaque_rust2dart_decode
+frb_dart_fn_deliver_output
+frb_create_shutdown_callback
+frb_dart_opaque_drop_thread_box_persistent_handle
+```
+
+and matching content hash 1578518116 against
+`packages/bmp_bridge/lib/src/rust/frb_generated.dart`.
+
+`-l ssp` is not optional for a mingw cross-build (see README); MSVC on a real Windows
+box does not need it.
+
+### 6. Build wiring
+
+| What | State |
+|---|---|
+| `apps/desktop/windows/CMakeLists.txt` Rust block | **configure and build executed** by extracting the block into a throwaway CMake project on Linux: configure resolved `BMP_REPO_ROOT`/manifest/target-dir, printed `cd /data/bmp && cargo build --manifest-path /data/bmp/rust/bmp-bridge/Cargo.toml --target-dir /data/bmp/target`, and `cmake --build build --target bmp_bridge` produced `libbmp_bridge.{so,a,rlib}`. Only the `.dll` naming and the POST_BUILD copy into the bundle are Windows-only and untested. |
+| `flutter build windows` | **not possible here** — Flutter can only build a Windows app on Windows. The Rust half was cross-built instead: `bmp-cli.exe` (PE32+, 3 059 385 bytes) and `bmp_bridge.dll`, both from the `x86_64-pc-windows-gnu` target. |
+| Windows `bmp-cli.exe` | Built and inspected, **never executed** (no Windows box here): PE32+ console, 3 059 385 bytes. Its import table pulls `libssp-0.dll` (from `-l ssp`, the mingw gcc runtime), so the shipped zip carries that DLL — 291 961 bytes — next to the exe; every other import is a system DLL (advapi32, bcrypt, kernel32, msvcrt, ntdll, ole32, oleaut32, ws2_32, api-ms-win-core-synch-l1-2-0). Run `bmp-cli.exe selftest --ms 1000` first: it exercises the whole receive path with no network or device and is the safest proof the binary starts. |
+| `apps/mobile/android/app/build.gradle.kts` `buildBmpBridge` task | **executed and corrected.** First version failed script compilation (`project.exec` is not resolvable inside a plain `tasks.register` in Gradle 9.5 / AGP 9.3) and used a wrong repo-root depth (`../../..` → `apps/`, must be `../../../..`). Now uses `ProcessBuilder` and plain `cargo build --target aarch64-linux-android` instead of cargo-ndk, and the run is visible in the log: `bmp: installed 3088248 bytes of libbmp_bridge.so into .../jniLibs/arm64-v8a`. |
+| Kotlin (`MainActivity.kt`, `CaptureService.kt`) | **compiled** as part of `flutter build apk --release`. Two real errors surfaced on the first attempt, which is exactly what an untested language is for: a missing `import io.flutter.plugin.common.MethodCall`, and `MediaProjection.registerCallback` needing an explicit `Handler` (the 1-arg overload is API 34+, the app targets 29+). Both fixed. |
+| libopus for Android | `audiopus_sys`'s bundled CMake build silently produced **host x86-64 objects** for the Android target and the link failed with `is incompatible with aarch64linux`. Working recipe: build Opus once with `cmake -S <audiopus_sys>/opus -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX=…`, then `OPUS_NO_PKG=1 OPUS_STATIC=1 LIBOPUS_LIB_DIR=… cargo build`. (pkg-config must be bypassed or it finds the host libopus.) |
+| Rust → Android | `rustup target add aarch64-linux-android` needed `RUSTUP_DIST_SERVER=https://static.rust-lang.org` (the preconfigured mirror 404s); linking needs the NDK clang as **both** `CC_aarch64_linux_android` and `CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER`, otherwise `-lOpenSLES`/`-llog` are not found. Result: `libbmp_bridge.so`, ELF 64-bit ARM aarch64, NEEDED = liblog/libOpenSLES/libdl/libm/libc, 14 `frb_*` exports. |
+| **APK** | `flutter build apk --release` → **`app-release.apk`, 49 683 700 bytes**, signed with the debug key (the template's release signingConfig). Verified with `aapt2 dump badging`: package `local.bmp.bmp_mobile`, `minSdkVersion 29`, `targetSdkVersion 36`, all seven permissions present, `native-code: arm64-v8a armeabi-v7a x86_64`, and `lib/arm64-v8a/libbmp_bridge.so` inside (aarch64, stripped, 14 frb exports). **Not installed on a phone** — no device here. |
+| Debug vs release bridge | `bmp-cli selftest --ms 1000`: debug 780/620 datagrams (Opus/PCM) vs release 850/890, both fully received and passing — so a debug bridge is functionally correct but ~8–30 % slower through the pump. Ship release/profile. |
+
+### 7. Identity handling
+
+`Identity::from_label` hashes a *label* into a private key. That is only sound when
+the label is secret and high-entropy, and both defaults were not: the hub used the
+documented string `bmp-hub`, and the phone used `ANDROID_ID` (public, 64-bit,
+changes on factory reset). Anyone who knew either value could have rebuilt the peer's
+private key and completed the handshake impersonating it. Fixed:
+
+- `start_hub` → `identity_for(label, Some(<trust-store dir>/bmp-hub.key))`: 32 random
+  bytes on first run, persisted, reloaded after.
+- `start_source` → `identity_for(label, None)`: the label is the phone's own secret,
+  now generated by `MainActivity.deviceSecret()` (32 random bytes in private
+  preferences) instead of `ANDROID_ID`.
+- `bmp-cli hub` / `bmp-cli source` follow the same rule; `--identity <label>` still
+  derives deterministically and **prints a warning** that it does so.
+- `BMP_IDENTITY_LABEL=<label>` forces derivation everywhere, for tests.
+
+Verified here by running the hub twice against the same store:
+
+```
+run 1: identity: created at /tmp/rectest/bmp-hub.key   fingerprint: 7723-0C5D-9532-32E1
+run 2: identity: loaded  at /tmp/rectest/bmp-hub.key   fingerprint: 7723-0C5D-9532-32E1
+       (--identity bmp-hub)  fingerprint: DB94-0E0F-38ED-9B88  + the warning line
+```
+
+So the fingerprint a phone trusts actually survives a restart (criterion 7), and the
+key behind it is no longer derivable from anything an attacker can read.
+
+---
+
+## B. Hardware checklist — spec §13 acceptance criteria
+
+You need: a Windows 10/11 PC, any Bluetooth headphones/speaker, an Android 10+
+phone, both on the same Wi-Fi.
+
+| # | Criterion | Status here | How to close it on hardware |
+|---|---|---|---|
+| 1 | Windows connects to ordinary BT headphones | **not testable here** (no BT, no WASAPI) | Pair the headphones in Windows Settings. Nothing BMP does is required for this — by design. |
+| 2 | Android discovers and connects to the hub | protocol verified (handshake/consent/trust-store tests + the §A4 run) | Start the desktop app, start the phone app, confirm the hub appears in the scan list within ~2 s with the right name and that the 6-digit codes match on both screens, then tap Allow. |
+| 3 | Android streams supported media audio | capture pipeline unit-tested in Dart; Kotlin + Gradle bridge task now compile and `app-release.apk` builds (see §6) — but the APK has never run on a phone | Play music in any app, start capture after the MediaProjection dialog, watch the phone's meter and `packets`/`KB` climb on the PC. |
+| 4 | Incoming audio plays through the Windows BT output | **not testable here** — `--record` is the substitute, and §A4 proves 440 Hz reaches the engine's output stage | Same setup: the tone should come out of the headphones. |
+| 5 | Windows' own audio keeps playing simultaneously | by construction: BMP is one shared-mode WASAPI render client | Play a YouTube video on the PC while the phone streams. Both must be audible; neither may stutter. Check `bmp-cli devices` reports the endpoint as shared. |
+| 6 | Independent gain/mute for incoming audio | mixer unit-tested; UI widget-tested | Drag the per-phone slider while it streams; click Mute; the PC's own audio must not change at all. Master gain and "mute all" too. |
+| 7 | Reliable disconnect / reconnect | handshake/reconnect/goodbye/timeout unit-tested; the §A4 goodbye path exercised for real | Kill Wi-Fi on the phone for 10 s → the hub shows the peer as stale then drops it. Restore → reconnects **without** a new consent prompt (trust store). Restart both apps. Then Forget device → next connect must ask again. |
+| 8 | Stable audio on local Wi-Fi | encode 66.3 µs/block, 137 kbit/s at 188 B datagrams, 0 gaps in §A4 | Run 30 minutes of streaming with the PC's own audio busy, then read the stats card: `underruns` must stay 0, `clipped blocks` 0, and packet rate ≈ 100/s. Walk the phone to the edge of the AP's range and note where underruns start. |
+
+
+### Things to look for that the container cannot show you
+
+- **Device switching.** Unplug/switch the Windows default output while BMP is
+  streaming. `CpalSink::on_error` logs the cpal error and marks the sink
+  not-running, so the UI must show that rather than a live meter, and picking
+  another device (`set_device_selection`, or stop + start with a new `device` in
+  `HubStartDto`) has to bring the stream back.
+- **A2DP codec switching.** Windows drops to HFP/mono when a mic opens. If the
+  headphones start sounding terrible mid-stream, that is the OS's doing — check
+  whether anything requested a capture device.
+- **Buffer sizing.** `DEFAULT_BUFFER_MS = 80`, `MAX_BUFFER_MS = 500`,
+  `SOURCE_STALE_MS = 1500` (`bmp-common/src/constants.rs`); the spec asks for an
+  adaptive 40–100 ms start on a stable LAN. §A4 ran with the defaults. On a
+  congested 2.4 GHz network, watch `starved blocks` and the adaptive jitter target
+  before touching constants — runaway buffering is itself a failure mode (spec §13).
+- **Hot-plug and sleep/resume** on the PC; **Doze** and background limits on the
+  phone (the capture foreground service should keep the pump alive, but vendor
+  battery managers like to kill it — worth checking on Xiaomi/Samsung devices).
+- **Latency.** The bridge reports `mean_latency_ms` / `max_latency_ms` per peer and
+  for the engine (network-arrival-to-playback, measured inside the engine), plus
+  `encodeMicros` on the sender side. Those are the *BMP* contribution; end-to-end
+  phone-speaker-to-headphone latency (Opus look-ahead + LAN + jitter buffer +
+  A2DP codec) needs a real acoustic measurement, e.g. a recording of the headphones
+  compared against the phone's own output.
+
+### Why four criteria are still open
+
+This container has no audio hardware at all:
+
+```
+$ ls /dev/snd
+ls: cannot access '/dev/snd': No such file or directory
+```
+
+CPAL therefore cannot enumerate or open a device, and `flutter build windows`
+requires Windows. Rather than fake it, the engine was made testable: `--record`
+renders through the real engine and mixes for real, and the analysis above proves
+the right samples come out the right side. That is strong evidence for criteria 2,
+3, 6, 7 and the data-handling half of 4 and 8. It is **not** evidence for audibility
+(1, 4, 5) or for radio behaviour (8). Those need the hardware run.

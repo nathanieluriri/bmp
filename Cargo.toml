@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [
+    "rust/bmp-common",
+    "rust/bmp-audio-engine",
+    "rust/bmp-networking",
+    "rust/bmp-cli",
+    "rust/bmp-bridge",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://example.local/bmp"
+authors = ["BMP contributors"]
+
+[workspace.dependencies]
+bmp-common = { path = "rust/bmp-common" }
+bmp-audio-engine = { path = "rust/bmp-audio-engine" }
+bmp-networking = { path = "rust/bmp-networking" }
+
+thiserror = "1"
+log = "0.4"
+env_logger = "0.11"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", default-features = false, features = [
+    "rt-multi-thread",
+    "net",
+    "time",
+    "sync",
+    "macros",
+    "io-util",
+] }
+rand = "0.8"
+sha2 = "0.10"
+hmac = "0.12"
+hkdf = "0.12"
+aes-gcm = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+subtle = "2"
+zeroize = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hound = "3.5"
+ringbuf = "0.4"
+cpal = "0.15"
+crc32fast = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# No `panic = "abort"`: `cargo test --release` must keep working, and the engine
+# relies on unwinding to unwind a panicking pump thread without killing the process.
+
+[profile.bench]
+debug = true

@@ -1,0 +1,30 @@
+[package]
+name = "bmp-networking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Wi-Fi transport, discovery, pairing state machine and codecs for BMP (Bluetooth Multipoint) hub and source."
+
+[dependencies]
+bmp-common.workspace = true
+bmp-audio-engine.workspace = true
+tokio.workspace = true
+log.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# needed only to set SO_REUSEADDR before binding mDNS 5353, which std cannot do
+socket2 = "0.6"
+opus = { version = "0.3", optional = true }
+
+[features]
+default = ["opus"]
+# Opus needs libopus (apt: libopus-dev, vcpkg: opus on Windows). Without it the
+# build still works and the protocol falls back to PCM S16, which is always
+# supported. Production (and the acceptance run) should use Opus: it fits one
+# Ethernet MTU, PCM S16 for a 10 ms stereo block does not.
+opus = ["dep:opus"]
+
+[dev-dependencies]
+env_logger.workspace = true
+tempfile = "3"

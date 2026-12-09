@@ -1,0 +1,19 @@
+[package]
+name = "bmp-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command line front end for BMP: device inspection, playback prototypes, hub and source for manual testing."
+
+[[bin]]
+name = "bmp-cli"
+path = "src/main.rs"
+
+[dependencies]
+bmp-common.workspace = true
+bmp-audio-engine = { workspace = true, features = ["device"] }
+bmp-networking.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+log.workspace = true
+tokio.workspace = true

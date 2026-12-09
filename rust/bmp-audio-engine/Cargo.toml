@@ -1,0 +1,26 @@
+[package]
+name = "bmp-audio-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Platform-independent BMP audio engine: sinks, mixing, jitter buffering, playback."
+
+[dependencies]
+bmp-common.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+log.workspace = true
+hound.workspace = true
+ringbuf.workspace = true
+crc32fast.workspace = true
+cpal = { workspace = true, optional = true }
+
+[features]
+default = ["device"]
+# Real output devices (WASAPI on Windows via cpal). Disabled in headless CI,
+# where the NullSink and WavSink exercise the identical mixing path.
+device = ["dep:cpal"]
+
+[dev-dependencies]
+env_logger.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,75 @@
+# bmp_mobile — the Android sender
+
+Captures this phone's media audio and streams it to a BMP hub on the LAN. The user
+plays music in any app; the PC's headphones carry it.
+
+- Product/technical spec: see the repository root [`README.md`](../../README.md).
+- What is verified and what still needs hardware: [`docs/TESTING.md`](../../docs/TESTING.md).
+- UI: `lib/source_page.dart` (scan, connect, compare the 6-digit code, live meter).
+- Dart ↔ native: `lib/capture.dart` over `bmp.local.bmp/{capture,audio,net}`.
+- Kotlin: `android/app/src/main/kotlin/local/bmp/bmp_mobile/`
+  - `MainActivity.kt` — channel glue, `MediaProjection` consent result, multicast lock.
+  - `CaptureService.kt` — foreground service that owns the
+    `AudioPlaybackCaptureConfiguration` stream and pumps 960-sample s16le blocks.
+
+## How capture works
+
+Android 10+ only exposes other apps' audio through `AudioPlaybackCapture`, and
+Android 14+ requires it to run inside a foreground service of type
+`mediaProjection` that was started after an explicit user consent dialog. So the
+flow is: tap **Grant** → system dialog → `CaptureService` starts, creates
+`AudioRecord` from the projection with `USAGE_MEDIA | USAGE_GAME |
+USAGE_UNKNOWN`, and emits 10 ms blocks; Dart decodes s16le for the meter and hands
+PCM to the Rust sender, which Opus-encodes and encrypts it.
+
+Any app that opts out of playback capture (some DRM'd streams, telephony, alarm
+audio) simply produces silence — that is an Android policy, not a bug here.
+
+## Build and run
+
+```sh
+flutter pub get
+flutter test          # 23 tests: capture codec + page state machine
+flutter build apk --release
+```
+
+`minSdk = 29`. `android/app/build.gradle.kts` has a `buildBmpBridge` task hooked to
+`preBuild` that cross-compiles `bmp-bridge` and drops `libbmp_bridge.so` into
+`app/src/main/jniLibs/arm64-v8a/` — the library `packages/bmp_bridge` loads by stem.
+It uses plain `cargo build --target <abi>` (not `cargo-ndk`) so it works on a stock
+toolchain; `BMP_CARGO_NDK=0` skips it outright, and a missing SDK/NDK makes the task
+warn and continue rather than fail the build — the app then shows its startup error.
+
+## Verified cross-build (release APK)
+
+The Gradle block and both Kotlin files were compiled and linked on a Linux dev
+container; `app-release.apk` is 49.7 MB and contains `lib/arm64-v8a/libbmp_bridge.so`
+(aarch64, 14 `frb_*` exports). Recipe, in order:
+
+1. Install SDK pieces Flutter wants: `platform-tools`, `platforms;android-36`,
+   `build-tools;36.0.0`, `ndk;28.2.13676358`, `cmake;3.22.1`, plus a JDK 17+ (`temurin-21`).
+2. `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`
+   — if the mirror 404s on the component, fetch
+   `rust-std-1.<x>-aarch64-linux-android.tar.xz` from `static.rust-lang.org/dist/…`
+   and run its `install.sh --prefix $RUSTUP_HOME/toolchains/stable-x86_64-unknown-linux-gnu`.
+3. Point cargo at the NDK toolchain and linker:
+   `CC_aarch64_linux_android` / `CXX_aarch64_linux_android` =
+   `<ndk>/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang[++]`,
+   `CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER` = the same, `CMAKE_TOOLCHAIN_FILE` =
+   `<ndk>/build/cmake/android.toolchain.cmake`, `ANDROID_ABI=arm64-v8a`, `ANDROID_PLATFORM=android-29`.
+4. Prebuild libopus for the target once — `audiopus_sys`'s bundled CMake build silently
+   produces host x86-64 objects and the link fails with "… is incompatible with aarch64linux":
+   `cmake -S <audiopus_sys>/opus -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake
+   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DBUILD_SHARED_LIBS=OFF
+   -DCMAKE_INSTALL_PREFIX=<prefix>` then install, and build the bridge with
+   `OPUS_NO_PKG=1 OPUS_STATIC=1 LIBOPUS_LIB_DIR=<prefix>/lib cargo build --release -p bmp-bridge --target aarch64-linux-android`
+   (pkg-config must be bypassed or it finds the host libopus).
+
+Two real defects came out of this build and are fixed: `MainActivity.kt` was missing
+`import io.flutter.plugin.common.MethodCall`, and `CaptureService.kt:147` called the
+1-arg `registerCallback` that only exists on API 34+ (now the 2-arg form with
+`MainActivity.main`).
+
+**Not verified:** the APK has never been installed on a phone. `aapt2 dump badging` and
+`apksigner verify` pass (debug signing certificate), but playback capture, the mDNS
+scan, pairing and the live stream need real Android 10+ hardware on the user's LAN.

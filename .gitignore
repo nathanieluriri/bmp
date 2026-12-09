@@ -1,0 +1,26 @@
+target/
+**/target/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+.dart_tool/
+.packages
+*.wav
+!tests/fixtures/*.wav
+node_modules/
+.pairs/
+*.bmpkey
+*.bmppeer
+*.iml
+.idea/
+# Gradle/Kotlin build state, created by `flutter build apk` on first run.
+.gradle/
+.kotlin/
+# The runtime artefacts of pairing, never source: a hub identity and the trust
+# store full of paired phones. Both are created on first run.
+bmp-hub.key
+bmp-peers.json
+
+# Cargo.lock IS committed. This workspace ships as applications, not libraries, so
+# the lockfile is what makes "cargo test says 183 passed" reproducible for whoever
+# clones it; `cargo update` is a deliberate, reviewable change.

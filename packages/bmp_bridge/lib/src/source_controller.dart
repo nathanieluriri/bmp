@@ -1,0 +1,167 @@
+/// The phone side: pair with a hub, hand it captured PCM, report health.
+///
+/// Audio capture is Android's job (`MediaProjection` + `AudioRecord` in Kotlin).
+/// This class only receives finished blocks through [feed] and forwards them to
+/// Rust, which encodes and sends them. Nothing here blocks, which matters because
+/// [feed] is called from the capture callback.
+library;
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import 'backend.dart';
+import 'models.dart';
+
+class SourceController extends ChangeNotifier {
+  SourceController(
+    this._backend, {
+    required this.identity,
+    this.deviceName = 'Phone',
+    this.platform = 'android',
+    this.preferOpus = true,
+    this.bitrate = 96000,
+    this.approvalTimeout = const Duration(seconds: 2),
+    this.pollInterval = const Duration(milliseconds: 500),
+  });
+
+  final BmpBackend _backend;
+
+  /// Persisted label. Stable, because changing it changes the fingerprint the hub
+  /// paired against.
+  final String identity;
+  final String deviceName;
+  final String platform;
+  final bool preferOpus;
+  final int bitrate;
+  final Duration approvalTimeout;
+  final Duration pollInterval;
+
+  SourceStateDto? _state;
+  String? _error;
+  bool _busy = false;
+  bool _unreachable = false;
+  Timer? _timer;
+
+  SourceStateDto? get state => _state;
+
+  String? get error => _error;
+
+  bool get busy => _busy;
+
+  bool get live => _state != null && isLive(_state!.state);
+
+  bool get started => _state?.running ?? false;
+
+  /// The six digit code to compare with the PC. Empty until pairing gets that far.
+  String get sas => _state?.sas ?? '';
+
+  String get hint => _error ?? sourceStateHint(_state?.state ?? 'idle');
+
+  /// Seconds of streaming. One packet is 10 ms of audio, so the counter divides
+  /// straight out.
+  int get uptimeSeconds => _state == null ? 0 : _state!.packets.toInt() ~/ 100;
+
+  void startPolling() {
+    _timer?.cancel();
+    _timer = Timer.periodic(pollInterval, (_) => refresh());
+    refresh();
+  }
+
+  void stopPolling() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  /// See [`HubController.refresh`] for why a good poll does not clear [error].
+  void refresh() {
+    try {
+      _state = _backend.sourceState();
+      if (_unreachable) {
+        _unreachable = false;
+        _error = null;
+      }
+    } catch (e) {
+      _unreachable = true;
+      _error = '$e';
+    }
+    notifyListeners();
+  }
+
+  /// Pair and begin. Returns false if the hub refused, with [error] set.
+  Future<bool> connect(String hub, {int port = 0}) async {
+    if (_busy) {
+      return false;
+    }
+    _busy = true;
+    _error = null;
+    notifyListeners();
+    try {
+      _state = await _backend.startSource(SourceStartDto(
+        hub: hub,
+        port: port,
+        name: deviceName,
+        platform: platform,
+        identity: identity,
+        preferOpus: preferOpus,
+        bitrate: bitrate,
+        approvalTimeoutMs: BigInt.from(approvalTimeout.inMilliseconds),
+      ));
+      return true;
+    } catch (e) {
+      _error = 'could not pair with $hub: $e';
+      return false;
+    } finally {
+      _busy = false;
+      refresh();
+    }
+  }
+
+  /// Called from the capture callback. Never blocks: Rust queues the audio and
+  /// drops the oldest samples if the network stalls, and the queue depth it
+  /// reports back is what [buffering] shows between polls.
+  int _queueMs = 0;
+
+  /// Milliseconds of captured audio still waiting to be sent.
+  int get buffering => _queueMs;
+
+  void feed(List<double> samples) {
+    if (samples.isEmpty || !started) {
+      return;
+    }
+    try {
+      _queueMs = _backend.pushPcm(samples);
+      _error = null;
+    } catch (e) {
+      _error = '$e';
+    }
+  }
+
+  Future<void> disconnect() async {
+    stopPolling();
+    try {
+      // Rust's stop already reports running:false / state "idle", and it carries
+      // the final packet counts, so there is nothing to invent here.
+      _state = await _backend.stopSource();
+    } catch (e) {
+      _error = '$e';
+    }
+    _queueMs = 0;
+    notifyListeners();
+  }
+
+  Future<List<FoundHubDto>> browse(Duration timeout) async {
+    try {
+      return await _backend.scanHubs(timeout);
+    } catch (e) {
+      _error = 'discovery failed: $e';
+      return const [];
+    }
+  }
+
+  @override
+  void dispose() {
+    stopPolling();
+    super.dispose();
+  }
+}

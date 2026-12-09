@@ -1,0 +1,5 @@
+# Ran from this directory:  flutter_rust_bridge_codegen generate
+# Regenerate after changing rust/bmp-bridge/src/api.rs, and commit the result.
+rust_input: crate::api
+rust_root: ../../rust/bmp-bridge
+dart_output: lib/src/rust

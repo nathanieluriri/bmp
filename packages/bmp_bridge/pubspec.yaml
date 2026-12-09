@@ -1,0 +1,20 @@
+name: bmp_bridge
+description: "Dart API over the BMP Rust engine: hub controls, source controls, metering."
+version: 0.1.0
+publish_to: "none"
+repository: "https://example.local/bmp"
+
+environment:
+  sdk: ^3.14.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Pinned to the version the Rust side uses; flutter_rust_bridge checks the pair
+  # at runtime and refuses to load a mismatched generated pair.
+  flutter_rust_bridge: 2.13.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
