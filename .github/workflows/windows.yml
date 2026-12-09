@@ -1,0 +1,68 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli:
+    name: bmp-cli.exe (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo build --release -p bmp-cli
+        run: cargo build --release -p bmp-cli --locked
+
+      - name: Upload bmp-cli.exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: bmp-cli-windows
+          path: target/release/bmp-cli.exe
+          if-no-files-found: error
+
+  desktop:
+    name: Flutter Windows hub app
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.2
+          cache: true
+
+      - name: flutter build windows --release
+        working-directory: apps/desktop
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Verify bmp_bridge.dll landed next to bmp_desktop.exe
+        shell: pwsh
+        run: |
+          $dir = "apps/desktop/build/windows/x64/runner/Release"
+          if (-not (Test-Path "$dir/bmp_desktop.exe")) {
+            throw "bmp_desktop.exe was not produced"
+          }
+          if (-not (Test-Path "$dir/bmp_bridge.dll")) {
+            throw "bmp_bridge.dll was NOT copied next to bmp_desktop.exe - the POST_BUILD copy in windows/CMakeLists.txt failed"
+          }
+          Get-ChildItem $dir | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Upload the desktop bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: bmp-desktop-windows
+          path: apps/desktop/build/windows/x64/runner/Release
+          if-no-files-found: error

@@ -1,0 +1,64 @@
+name: gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust - cargo test + release build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libasound2-dev libopus-dev
+
+      - name: cargo test --workspace
+        run: cargo test --workspace --locked
+
+      - name: cargo build --release -p bmp-cli
+        run: cargo build --release -p bmp-cli --locked
+
+      - name: Report binary size
+        run: ls -l target/release/bmp-cli
+
+  dart:
+    name: Dart - flutter test + analyze
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.2
+          cache: true
+
+      - name: flutter pub get (per package)
+        run: |
+          set -euo pipefail
+          (cd packages/bmp_bridge && flutter pub get)
+          (cd apps/desktop && flutter pub get)
+          (cd apps/mobile && flutter pub get)
+
+      - name: flutter test (per package)
+        run: |
+          set -euo pipefail
+          (cd packages/bmp_bridge && flutter test)
+          (cd apps/desktop && flutter test)
+          (cd apps/mobile && flutter test)
+
+      - name: flutter analyze
+        run: flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge
