@@ -274,9 +274,12 @@ fn devices() -> BmpResult<()> {
     println!("\n{} output device(s):", list.len());
     for d in list {
         let mark = if d.is_default { "*" } else { " " };
-        println!("  {mark} {:<34} {}", trunc(&d.name, 34), d.summary());
+        println!("  {mark} {:<34} {} [shared]", trunc(&d.name, 34), d.summary());
     }
     println!("\n  * = the system default, which is what BMP uses unless --device is given.");
+    println!("  [shared] = BMP opens every endpoint in WASAPI shared mode: it never asks for");
+    println!("  exclusive access and never changes the default device, so Windows' own audio");
+    println!("  keeps playing at the same time (acceptance criterion 5).");
     println!("  BMP never selects a Bluetooth device itself: the user picks the headphones");
     println!("  in Windows and the hub follows. That is acceptance criterion 1.");
     Ok(())
