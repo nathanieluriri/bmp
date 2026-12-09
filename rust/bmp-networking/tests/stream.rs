@@ -547,6 +547,72 @@ async fn a_source_reported_as_trusted_survives_a_hub_restart() {
     assert_eq!(hub2.fingerprint(), hub.fingerprint());
 }
 
+#[tokio::test]
+async fn a_trusted_device_reconnects_after_a_hub_restart_without_asking_again() {
+    // AC 7, the "restart both apps" half. The store is on disk, so a second hub
+    // process must let an already-approved phone straight back in. There is no
+    // accept() anywhere below: if the phone needs a second approval, or is left
+    // waiting until it times out, this test has to fail.
+    let path = fresh_path("restart-live");
+    let id = Identity::from_label("phone-restart-live");
+
+    async fn hub_on(path: PathBuf) -> (Arc<Hub>, Arc<Mutex<AudioEngine>>) {
+        let eng = engine();
+        let sink = Arc::new(EngineSink::new(eng.clone()));
+        let hub = Arc::new(
+            Hub::bind(
+                HubConfig::loopback(0),
+                Identity::from_label("hub-restart-live"),
+                DeviceId(OTHER),
+                path,
+                sink,
+            )
+            .await
+            .expect("bind hub"),
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        tokio::spawn(Arc::clone(&hub).run(stop));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        (hub, eng)
+    }
+
+    // First run: pair, approve by hand, go live.
+    let (hub, _eng) = hub_on(path.clone()).await;
+    let mut s = sender(hub.addr().unwrap(), "restart-live", Duration::from_millis(600)).await;
+    let state = s.connect(&id, DeviceId(PHONE), None).await.expect("handshake");
+    assert_eq!(state, SenderState::AwaitingHub);
+    let dev = hub.pending()[0].0;
+    hub.accept(dev.0);
+    assert!(
+        s.wait_for_ready().await.expect("ready"),
+        "the first, manual approval must work"
+    );
+    drop(s);
+
+    // Second run: a brand new hub on the same store, and nobody to click Allow.
+    let (hub2, eng2) = hub_on(path.clone()).await;
+    let mut s2 = sender(hub2.addr().unwrap(), "restart-live", Duration::from_secs(2)).await;
+    let state2 = s2.connect(&id, DeviceId(PHONE), None).await.expect("reconnect");
+    assert!(
+        state2 == SenderState::Live || s2.wait_for_ready().await.expect("ready"),
+        "a device already in the trust store must not need a second approval (state {state2:?})"
+    );
+    assert!(s2.is_live());
+    assert!(
+        hub2.pending().is_empty(),
+        "nothing should be left waiting for a click"
+    );
+
+    for b in &blocks(&tone(200, 1_000.0)) {
+        s2.send_pcm(b).await.expect("send");
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(
+        loud(&render(&eng2, 200)),
+        "audio must resume after a hub restart"
+    );
+}
+
 // ---------------------------------------------------------------- plumbing ----
 
 /// Reject reasons are user-facing text, so they must not be empty or vague.
