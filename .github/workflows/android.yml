@@ -90,6 +90,21 @@ jobs:
             echo "LIBOPUS_LIB_DIR=/tmp/opus-install/lib"
           } >> "$GITHUB_ENV"
 
+      - name: Cross-compile bmp-bridge for aarch64-linux-android
+        run: |
+          set -euo pipefail
+          # The repo's buildBmpBridge Gradle task runs this same command, but it only
+          # warns when the build fails and carries on, which produces an APK that
+          # installs and then shows a startup error. Running it here makes a broken
+          # cross-build fatal and keeps its output in the log.
+          cargo build --release --locked --target aarch64-linux-android -p bmp-bridge
+          SO="target/aarch64-linux-android/release/libbmp_bridge.so"
+          test -f "$SO"
+          ls -l "$SO"
+          mkdir -p apps/mobile/android/app/src/main/jniLibs/arm64-v8a
+          cp "$SO" apps/mobile/android/app/src/main/jniLibs/arm64-v8a/libbmp_bridge.so
+          echo "BMP_CARGO_NDK=0" >> "$GITHUB_ENV"
+
       - name: flutter build apk --release --target-platform android-arm64
         working-directory: apps/mobile
         run: |
