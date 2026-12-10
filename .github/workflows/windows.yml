@@ -50,6 +50,77 @@ jobs:
           path: target/release/bmp-cli.exe
           if-no-files-found: error
 
+  # The artifact a tester downloads must run on a plain Windows 10/11 machine. The
+  # default MSVC build imports VCRUNTIME140.dll, which is NOT part of the base OS, so
+  # it only runs where some other software already installed the redistributable. This
+  # job builds the same exe with the CRT linked in, which is what the mingw-only
+  # "no Visual C++ redistributable is needed" promise in RUN-WINDOWS.txt requires.
+  cli-static:
+    name: bmp-cli.exe (static CRT, shippable)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # +crt-static links /MT, so libopus has to use the static runtime too or the
+      # link fails on an _MD_T vs _NOTMDT container mismatch.
+      - name: Build libopus with the static MSVC runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo fetch --locked
+          $src = (Get-ChildItem "$env:USERPROFILE\.cargo\registry\src\*\audiopus_sys-*\opus" -Directory | Select-Object -First 1).FullName
+          if (-not $src) { throw 'audiopus_sys sources were not found in the cargo registry' }
+          Write-Output "libopus source: $src"
+          cmake -S $src -B C:\opus-static-build `
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
+            "-DBUILD_SHARED_LIBS=OFF" `
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" `
+            "-DCMAKE_INSTALL_PREFIX=C:\opus-static"
+          cmake --build C:\opus-static-build --target install --config Release
+          if (-not (Test-Path 'C:\opus-static\lib\opus.lib')) { throw 'opus.lib was not installed' }
+          Add-Content -Path $env:GITHUB_ENV -Value 'OPUS_STATIC=1'
+          # audiopus_sys appends /lib to this itself, so this is the prefix.
+          Add-Content -Path $env:GITHUB_ENV -Value 'LIBOPUS_LIB_DIR=C:\opus-static'
+
+      - name: cargo build --release -p bmp-cli with +crt-static
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo build --release -p bmp-cli --locked
+          $exe = (Resolve-Path 'target/release/bmp-cli.exe').Path
+          Write-Output "built: $exe ($((Get-Item $exe).Length) bytes)"
+          # Only redistributable DLLs are checked; the UCRT api-sets ship with
+          # Windows 10+. An import name that is absent from the file cannot be an
+          # import, so this assertion can refuse a good build but never bless a bad
+          # one. If it trips, say so in RUN-WINDOWS.txt instead of deleting the check.
+          $ascii = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+          foreach ($dll in 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', 'VCRUNTIME140_threads.dll', 'MSVCP140.dll') {
+            if ($ascii.Contains($dll)) { throw "the shippable exe still imports $dll" }
+          }
+          # The real check that nothing is missing at load time: run it.
+          & $exe selftest --ms 800
+          if ($LASTEXITCODE -ne 0) { throw "selftest exited $LASTEXITCODE" }
+
+      - name: Record the identity of the shipped bytes
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'target/release/bmp-cli.exe').Path
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash
+          "artifact: bmp-cli-windows-shippable" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          "commit: $env:GITHUB_SHA" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          "bytes: $((Get-Item $exe).Length)" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          "SHA-256: $sha" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload the shippable exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: bmp-cli-windows-shippable
+          path: target/release/bmp-cli.exe
+          if-no-files-found: error
+
   desktop:
     name: Flutter Windows hub app
     runs-on: windows-latest
