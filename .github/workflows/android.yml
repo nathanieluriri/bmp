@@ -98,7 +98,11 @@ jobs:
           # installs and then shows a startup error. Running it here makes a broken
           # cross-build fatal and keeps its output in the log; the Gradle task still
           # runs afterwards so the delivered wiring is exercised too.
-          cargo build --release --locked --target aarch64-linux-android -p bmp-bridge
+          # --no-default-features drops the engine's `device` feature: cpal's Android
+          # backend is oboe (C++, c++_shared STL), the APK carries no C++ runtime, and a
+          # sender never opens an output device -- so building it in yields a
+          # libbmp_bridge.so that dlopen refuses to load on the phone.
+          cargo build --release --locked --no-default-features --target aarch64-linux-android -p bmp-bridge
           SO="target/aarch64-linux-android/release/libbmp_bridge.so"
           test -f "$SO"
           ls -l "$SO"
@@ -128,6 +132,36 @@ jobs:
           if unzip -l "$APK" | grep -qE 'lib/(armeabi-v7a|x86_64)/'; then
             echo "::warning::the APK also carries non-arm64 ABIs; they have no libbmp_bridge.so and will fail at startup"
           fi
+
+      - name: Verify libbmp_bridge.so can actually be loaded on device
+        run: |
+          set -euo pipefail
+          # A .so can be present, aarch64 and still dead on arrival: the phone reports
+          # "dlopen failed: cannot locate symbol __cxa_pure_virtual", RustLib.init()
+          # throws, and every button in the sender errors. That happens when the build
+          # links a C++ dependency (cpal -> oboe) whose runtime the APK does not carry,
+          # so assert the bridge needs nothing beyond Rust and the Android system libs.
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android/sdk}}"
+          READELF="${SDK_ROOT}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          test -x "${READELF}"
+          SO=/tmp/libbmp_bridge.so
+
+          NEEDED="$("${READELF}" -d "${SO}" | awk -F'[][]' '/NEEDED/ {print $2}')"
+          echo "DT_NEEDED: $(printf '%s ' ${NEEDED})"
+
+          UNDEF="$("${READELF}" --dyn-syms "${SO}" | awk '$7 == "UND" && $8 != "" {print $8}' | sort -u)"
+          CPP="$(printf '%s\n' "${UNDEF}" | grep -E '^(__cxa_|__gxx_|_Z)' || true)"
+          if [ -n "${CPP}" ]; then
+            echo "::error::libbmp_bridge.so imports $(printf '%s\n' "${CPP}" | grep -c .) C++ runtime symbols but the APK ships no C++ runtime - the sender will fail to start on the phone. Build the bridge with --no-default-features (see rust/bmp-bridge/Cargo.toml)."
+            printf '%s\n' "${CPP}" | sed 's/^/    /'
+            exit 1
+          fi
+          for bad in libOpenSLES.so libaaudio.so libc++_shared.so liboboe.so; do
+            if printf '%s\n' "${NEEDED}" | grep -qx "${bad}"; then
+              echo "::error::libbmp_bridge.so links ${bad}. A sender captures audio in Kotlin and must never open an output device."; exit 1
+            fi
+          done
+          echo "libbmp_bridge.so resolves against Rust + Android system libraries only ($(printf '%s\n' "${UNDEF}" | grep -c .) imports)."
 
       - name: Upload the APK
         uses: actions/upload-artifact@v7

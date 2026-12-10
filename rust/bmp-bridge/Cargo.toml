@@ -15,11 +15,22 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [dependencies]
 bmp-common = { workspace = true }
-bmp-audio-engine = { workspace = true, features = ["device"] }
+# `device` is opt-in here rather than inherited: see the [features] block.
+bmp-audio-engine = { workspace = true, default-features = false }
 bmp-networking = { workspace = true }
 flutter_rust_bridge = "=2.13.0"
 tokio = { workspace = true }
 log = { workspace = true }
+
+[features]
+# Real output devices (cpal). The desktop receiver needs them, so they are on by
+# default and `windows/CMakeLists.txt` needs no flag. The Android sender is built
+# with `--no-default-features`, because cpal's Android backend is oboe -- C++
+# compiled against the `c++_shared` STL -- and the APK ships no C++ runtime, so
+# the bridge imports `__cxa_pure_virtual` & co and fails to dlopen on the phone
+# before a single API call can be made.
+device = ["bmp-audio-engine/device"]
+default = ["device"]
 
 [dev-dependencies]
 bmp-common = { workspace = true }

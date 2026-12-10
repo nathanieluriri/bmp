@@ -62,7 +62,11 @@ container; `app-release.apk` is 49.7 MB and contains `lib/arm64-v8a/libbmp_bridg
    `cmake -S <audiopus_sys>/opus -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake
    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DBUILD_SHARED_LIBS=OFF
    -DCMAKE_INSTALL_PREFIX=<prefix>` then install, and build the bridge with
-   `OPUS_NO_PKG=1 OPUS_STATIC=1 LIBOPUS_LIB_DIR=<prefix> cargo build --release -p bmp-bridge --target aarch64-linux-android`
+   `OPUS_NO_PKG=1 OPUS_STATIC=1 LIBOPUS_LIB_DIR=<prefix> cargo build --release --no-default-features -p bmp-bridge --target aarch64-linux-android`
+   (`--no-default-features` is not optional: the default `device` feature pulls cpal's Android
+   backend, oboe, which is C++ against the `c++_shared` STL. The APK ships no C++ runtime, so
+   the resulting `libbmp_bridge.so` installs and then dies at startup with
+   `dlopen failed: cannot locate symbol "__cxa_pure_virtual"`.)
    (`LIBOPUS_LIB_DIR` is the install **prefix**: `audiopus_sys` appends `/lib` to it itself, so
    passing `<prefix>/lib` makes the linker search `<prefix>/lib/lib` and fail with
    `could not find native static library 'opus'`).

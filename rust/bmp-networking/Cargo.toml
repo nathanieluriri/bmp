@@ -7,7 +7,11 @@ description = "Wi-Fi transport, discovery, pairing state machine and codecs for 
 
 [dependencies]
 bmp-common.workspace = true
-bmp-audio-engine.workspace = true
+# The transport only ever mixes and buffers (AudioEngine / SourceEndpoint), so it
+# must not inherit the engine's default `device` feature: Cargo unions features
+# across the build graph, and one inherited `device` would pull cpal -- and on
+# Android its C++ oboe backend -- into the sender's libbmp_bridge.so.
+bmp-audio-engine = { workspace = true, default-features = false }
 tokio.workspace = true
 log.workspace = true
 rand.workspace = true

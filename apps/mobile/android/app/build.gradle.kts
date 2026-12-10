@@ -118,7 +118,11 @@ val buildBmpBridge = tasks.register("buildBmpBridge") {
         }
 
         for ((abi, triple) in bmpAbis) {
-            if (run("cargo", "build", "--release", "--target", triple,
+            // --no-default-features drops the engine's `device` feature, and with it
+            // cpal's Android backend (oboe). oboe is C++ against the c++_shared STL,
+            // the APK carries no C++ runtime, and the sender never plays audio out --
+            // so building it in makes libbmp_bridge.so fail to dlopen on the phone.
+            if (run("cargo", "build", "--release", "--no-default-features", "--target", triple,
                     "--manifest-path", bmpBridgeManifest.absolutePath,
                     "--target-dir", bmpTargetDir.absolutePath, "-p", "bmp-bridge") != 0) {
                 logger.warn("bmp: cargo build for $triple failed — see above. Skipping jniLibs/$abi.")
