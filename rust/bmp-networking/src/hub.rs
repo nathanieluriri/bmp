@@ -15,9 +15,9 @@ use crate::pairing::{check_confirm, hub_establish, ready_packet, reject_packet, 
 use crate::transport::{PeerKey, UdpLink};
 use bmp_audio_engine::{AudioEngine, SourceEndpoint};
 use bmp_common::{
-    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, Header, Hello, Identity,
-    MsgKind, PeerRecord, PeerStore, Reader, RejectReason, ReplayGuard, SendSeq, Session, Stats,
-    DEFAULT_PORT, FRAMES_PER_PACKET, SOURCE_STALE_MS, STANDARD_CHANNELS,
+    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Header, Hello,
+    Identity, MsgKind, PeerRecord, PeerStore, Reader, RejectReason, ReplayGuard, SendSeq, Session,
+    Stats, DEFAULT_PORT, FRAMES_PER_PACKET, SOURCE_STALE_MS, STANDARD_CHANNELS,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -237,6 +237,26 @@ struct Slot {
     auth_failures: u64,
     last_seq: Option<u64>,
     stats: Option<Stats>,
+}
+
+impl Slot {
+    /// Seal the `Goodbye` that ends this session, carrying why.
+    ///
+    /// Every removal has to say something. A phone that only notices the slot is gone
+    /// has to guess, and the only honest guess available to it is silence, which looks
+    /// exactly like a Wi-Fi dropout. The body is one byte, so it costs nothing.
+    fn farewell(&mut self, reason: EndReason) -> Option<Vec<u8>> {
+        let seq = self.send.next_control();
+        seal_control(
+            &self.session,
+            MsgKind::Goodbye,
+            self.stream_id,
+            seq,
+            &[reason as u8],
+        )
+        .inspect_err(|e| log::warn!("bmp hub: cannot seal a goodbye: {e}"))
+        .ok()
+    }
 }
 
 /// Commands from the UI thread into the receive loop.
@@ -549,8 +569,7 @@ impl Hub {
         // zeroises on drop), and `try_send` never awaits.
         if let Ok(mut inner) = self.inner.lock() {
             for s in inner.slots.iter_mut() {
-                let seq = s.send.next_control();
-                if let Ok(p) = seal_control(&s.session, MsgKind::Goodbye, s.stream_id, seq, b"") {
+                if let Some(p) = s.farewell(EndReason::HubStopping) {
                     self.send(p, s.key.addr);
                 }
             }
@@ -880,6 +899,12 @@ impl Hub {
                             slot.accepted = true;
                             ready_now = true;
                             inner.pending.remove(&dev);
+                        } else if slot.accepted {
+                            // A repeat confirm from a phone we already approved means
+                            // one thing: our `Ready` went missing. Answer it again,
+                            // otherwise the pairing is stranded on both sides.
+                            log::debug!("bmp hub: {dev:?} asked again; resending ready");
+                            ready_now = true;
                         }
                     } else {
                         slot.auth_failures += 1;
@@ -1154,9 +1179,17 @@ impl Hub {
                     // A denial is a refused pairing: the UI count must include it.
                     inner.rejected += 1;
                     if let Some(at) = at {
+                        // Both are sent, and for different reasons. The plaintext
+                        // `Reject` is what a phone with no session can read; the
+                        // sealed `Goodbye` is the version a live phone can trust,
+                        // because anyone on the LAN can shout a `Reject`.
+                        let goodbye = inner.slots[at].farewell(EndReason::Denied);
                         let addr = inner.slots[at].key.addr;
                         drop(inner);
                         self.send(reject_packet(RejectReason::NotPaired, 0), addr);
+                        if let Some(p) = goodbye {
+                            self.send(p, addr);
+                        }
                     }
                     at
                 };
@@ -1183,9 +1216,9 @@ impl Hub {
                     })
                 };
                 if let Some(mut slot) = slot {
-                    let seq = slot.send.next_control();
-                    let p = seal_control(&slot.session, MsgKind::Goodbye, slot.stream_id, seq, b"")
-                        .unwrap_or_default();
+                    // Sealed, so the phone can tell a real kick from a stranger on the
+                    // LAN, and can say what happened instead of guessing from silence.
+                    let p = slot.farewell(EndReason::Kicked).unwrap_or_default();
                     self.send(p, slot.key.addr);
                     self.sink.detach(slot.source_id);
                 }
@@ -1194,13 +1227,13 @@ impl Hub {
     }
 
     fn on_tick(&self) {
-        let expired: Vec<(u32, [u8; 8])> = {
+        let expired: Vec<(u32, [u8; 8], Option<Vec<u8>>, PeerKey)> = {
             let Ok(mut inner) = self.inner.lock() else {
                 return;
             };
-            let out: Vec<(u32, [u8; 8])> = inner
+            let out: Vec<(u32, [u8; 8], Option<Vec<u8>>, PeerKey)> = inner
                 .slots
-                .iter()
+                .iter_mut()
                 .filter(|s| {
                     // A source that has never streamed gets the longer startup
                     // grace: it is waiting for a human to finish the capture-consent
@@ -1213,7 +1246,21 @@ impl Hub {
                     };
                     s.last_rx.elapsed() > limit
                 })
-                .map(|s| (s.source_id, s.info.device_id))
+                .map(|s| {
+                    // A slot nobody approved ran out the pending clock; one that was
+                    // streaming went quiet. The phone gets to know which.
+                    let reason = if s.accepted {
+                        EndReason::Timeout
+                    } else {
+                        EndReason::Expired
+                    };
+                    (
+                        s.source_id,
+                        s.info.device_id,
+                        s.farewell(reason),
+                        s.key,
+                    )
+                })
                 .collect();
             inner
                 .pending
@@ -1225,8 +1272,11 @@ impl Hub {
                 .retain(|c| c.created.elapsed() < self.cfg.candidate_ttl);
             out
         };
-        for (id, dev) in expired {
+        for (id, dev, goodbye, key) in expired {
             log::info!("bmp hub: a source timed out; releasing its slot");
+            if let Some(p) = goodbye {
+                self.send(p, key.addr);
+            }
             if let Ok(mut inner) = self.inner.lock() {
                 inner.slots.retain(|s| s.info.device_id != dev);
                 inner.pending.remove(&dev);

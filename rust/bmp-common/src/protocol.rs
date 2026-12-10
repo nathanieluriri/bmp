@@ -508,6 +508,60 @@ impl RejectReason {
     }
 }
 
+/// Why a session ended, carried as the one-byte body of a sealed `Goodbye`.
+///
+/// `Reject` is plaintext, so a phone cannot tell a real refusal from anything else
+/// on the LAN shouting at it. A `Goodbye` sealed under the session key can carry the
+/// reason honestly, which is what lets the sender show "the PC disconnected this
+/// device" instead of guessing from silence.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EndReason {
+    /// No reason byte: an older peer, or a goodbye that predates this field.
+    #[default]
+    Unknown = 0,
+    /// The user pressed Deny.
+    Denied = 1,
+    /// The user disconnected or forgot this device.
+    Kicked = 2,
+    /// The source went quiet for longer than the hub's drop timer.
+    Timeout = 3,
+    /// A pairing nobody approved outlived the hub's pending lifetime.
+    Expired = 4,
+    /// The hub closed.
+    HubStopping = 5,
+    /// The same device reconnected and took its slot again.
+    Replaced = 6,
+}
+
+impl EndReason {
+    /// Never fails: an unrecognised byte is `Unknown`, because a reason the peer
+    /// invented must not be read as a reason this build understands.
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => EndReason::Denied,
+            2 => EndReason::Kicked,
+            3 => EndReason::Timeout,
+            4 => EndReason::Expired,
+            5 => EndReason::HubStopping,
+            6 => EndReason::Replaced,
+            _ => EndReason::Unknown,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EndReason::Unknown => "the PC ended this session",
+            EndReason::Denied => "the PC refused this pairing",
+            EndReason::Kicked => "the PC disconnected this device",
+            EndReason::Timeout => "the PC stopped hearing this phone",
+            EndReason::Expired => "nobody pressed Allow, so the pairing expired",
+            EndReason::HubStopping => "the PC closed BMP",
+            EndReason::Replaced => "this device reconnected from somewhere else",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,6 +749,34 @@ mod tests {
         assert_eq!(r.u16().unwrap(), 2);
         assert_eq!(r.remaining(), 0);
         assert!(r.u32().is_err());
+    }
+
+    #[test]
+    fn end_reason_bytes_are_the_wire_contract() {
+        // The byte is the whole body of a sealed Goodbye, so these values are the
+        // protocol. Changing one silently relabels what an older phone reports.
+        assert_eq!(EndReason::Unknown as u8, 0);
+        assert_eq!(EndReason::Denied as u8, 1);
+        assert_eq!(EndReason::Kicked as u8, 2);
+        assert_eq!(EndReason::Timeout as u8, 3);
+        assert_eq!(EndReason::Expired as u8, 4);
+        assert_eq!(EndReason::HubStopping as u8, 5);
+        assert_eq!(EndReason::Replaced as u8, 6);
+        for reason in [
+            EndReason::Denied,
+            EndReason::Kicked,
+            EndReason::Timeout,
+            EndReason::Expired,
+            EndReason::HubStopping,
+            EndReason::Replaced,
+        ] {
+            assert_eq!(EndReason::from_u8(reason as u8), reason);
+        }
+        // A reason a future build invented must not be read as one we understand.
+        assert_eq!(EndReason::from_u8(7), EndReason::Unknown);
+        assert_eq!(EndReason::from_u8(255), EndReason::Unknown);
+        assert_eq!(EndReason::default(), EndReason::Unknown);
+        assert!(!EndReason::Kicked.as_str().is_empty());
     }
 
     #[test]

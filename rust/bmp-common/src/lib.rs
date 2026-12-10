@@ -22,10 +22,10 @@ pub use pcm::{
 };
 pub use protocol::{
     decode_header, encode_header, encode_packet, seq_class_matches, seq_counter, seq_namespace,
-    CodecId, Header, Hello, MsgKind, PairConfirm, Reader, Ready, RejectReason, Stats, Writer,
-    CAP_ENCRYPTION, CAP_OPUS, CAP_PCM_S16, CAP_SEQ_NAMESPACE, FLAG_CODEC_MASK, FLAG_ENCRYPTED,
-    FLAG_MARKER, FLAG_STREAM_END, HEADER_LEN, SEQ_CLASS_BIT, SEQ_COUNTER_MASK, SEQ_DIR_BIT,
-    SEQ_NAMESPACES,
+    CodecId, EndReason, Header, Hello, MsgKind, PairConfirm, Reader, Ready, RejectReason, Stats,
+    Writer, CAP_ENCRYPTION, CAP_OPUS, CAP_PCM_S16, CAP_SEQ_NAMESPACE, FLAG_CODEC_MASK,
+    FLAG_ENCRYPTED, FLAG_MARKER, FLAG_STREAM_END, HEADER_LEN, SEQ_CLASS_BIT, SEQ_COUNTER_MASK,
+    SEQ_DIR_BIT, SEQ_NAMESPACES,
 };
 pub use security::{
     encode_packet_plain, DeviceId, Handshake, Identity, PeerRecord, PeerStore, ReplayGuard,

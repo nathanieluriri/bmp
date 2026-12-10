@@ -15,12 +15,51 @@ use crate::codec::{self, BlockCodec};
 use crate::pairing::{read_reject, seal_control, source_finish, source_hello};
 use crate::transport::UdpLink;
 use bmp_common::{
-    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, Hello, Identity, MsgKind,
-    PeerRecord, Reader, Ready, RejectReason, ReplayGuard, SendSeq, Session, Stats, Writer,
+    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Hello, Identity,
+    MsgKind, PeerRecord, Reader, Ready, RejectReason, ReplayGuard, SendSeq, Session, Stats, Writer,
     CAP_SEQ_NAMESPACE, FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS, STANDARD_SAMPLE_RATE,
 };
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
+
+/// How often a phone re-sends its proof of keying while the hub has not answered.
+///
+/// `Ready` is one UDP datagram and the LAN drops datagrams. Without a resend the
+/// pairing is stranded: the hub believes it approved the phone, the phone believes
+/// it is still waiting, and neither will say so again.
+const CONFIRM_REPEAT: Duration = Duration::from_millis(500);
+
+/// How often a waiting phone tells the hub it is still there, so the hub's startup
+/// grace cannot free a slot that is only waiting for a human to press Allow.
+const PENDING_PING: Duration = Duration::from_millis(250);
+
+/// How long a phone goes on believing a hub that has stopped answering. Past this
+/// the link is doubtful, and the UI must say so instead of claiming success.
+const HUB_SILENT: Duration = Duration::from_secs(2);
+
+/// Read slice inside a wait, so the timers above fire while datagrams are slow.
+const BEAT: Duration = Duration::from_millis(100);
+
+/// What the phone learned from one datagram it read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HubMsg {
+    /// Not from the hub, unopenable, replayed, or a kind with nothing to act on.
+    Ignored,
+    /// The hub granted the session. Reported rather than installed: the caller owns
+    /// what a `Ready` means, so it cannot be consumed twice.
+    Ready(Ready),
+    /// The hub ended this session and said why.
+    Ended(EndReason),
+    /// The hub refused this pairing.
+    Refused(RejectReason),
+}
+
+impl HubMsg {
+    /// Does this end the wait, as opposed to being noise to keep reading past?
+    fn is_final(&self) -> bool {
+        !matches!(self, HubMsg::Ignored)
+    }
+}
 
 /// What the phone shows the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +74,11 @@ pub enum SenderState {
     AwaitingHub,
     /// Streaming.
     Live,
+    /// Nothing has come from the hub for [`HUB_SILENT`]. The session may well still
+    /// be there, so the phone keeps trying rather than declaring a new pairing.
+    Reconnecting,
+    /// The hub ended this session on purpose and said why.
+    Disconnected(EndReason),
     /// The hub refused.
     Rejected(RejectReason),
     /// The link went away (Wi-Fi sleep, hub closed, wrong port).
@@ -55,6 +99,8 @@ impl SenderState {
             SenderState::VerifyingSas { .. } => "verifying",
             SenderState::AwaitingHub => "waiting for approval",
             SenderState::Live => "live",
+            SenderState::Reconnecting => "reconnecting",
+            SenderState::Disconnected(_) => "disconnected",
             SenderState::Rejected(_) => "rejected",
             SenderState::Lost => "lost",
         }
@@ -107,6 +153,8 @@ pub struct SenderStats {
     pub codec: Option<CodecId>,
     pub hub_fingerprint: String,
     pub since_secs: u64,
+    /// Why the session ended, when the hub told us. `Unknown` while it is running.
+    pub end_reason: EndReason,
 }
 
 /// A connected (or connecting) source.
@@ -127,6 +175,12 @@ pub struct Sender {
     /// handshake lands. The send-ahead in `drive()` and the encoder's FEC both
     /// follow it, so one hub-side switch retunes the whole uplink.
     negotiated_buffer_ms: u32,
+    /// When we last proved key possession, for the resend loop.
+    last_confirm: Option<Instant>,
+    /// When we last sent a liveness ping.
+    last_ping: Instant,
+    /// When we last heard anything at all from the hub.
+    last_rx: Option<Instant>,
 }
 
 impl Sender {
@@ -142,6 +196,9 @@ impl Sender {
             stats: SenderStats::default(),
             since: Instant::now(),
             negotiated_buffer_ms: 0,
+            last_confirm: None,
+            last_ping: Instant::now(),
+            last_rx: None,
         }
     }
 
@@ -185,6 +242,13 @@ impl Sender {
 
     pub fn stream_id(&self) -> u32 {
         self.stream_id
+    }
+
+    /// How long it is since anything authentic arrived from the hub, once we have
+    /// heard from it at all. A phone that believes it is live but has heard nothing
+    /// is the case the UI must not report as success.
+    pub fn hub_age(&self) -> Option<Duration> {
+        self.last_rx.map(|t| t.elapsed())
     }
 
     /// Pair, prove key possession, and wait for the hub's `Ready`.
@@ -260,6 +324,8 @@ impl Sender {
         let token = self.sealed(MsgKind::PairConfirm, self.confirm_body())?;
         let _ = self.link.send(&token, self.cfg.hub).await?;
         self.stats.state = SenderState::AwaitingHub;
+        self.last_confirm = Some(Instant::now());
+        self.last_ping = Instant::now();
 
         match self.await_ready(self.cfg.approval_timeout).await {
             Ok(ready) => self.apply_ready(ready),
@@ -270,17 +336,213 @@ impl Sender {
 
     /// Wait, without re-handshaking, for a `Ready` the hub may send later (the user
     /// finally pressed "allow"). Returns `false` if it is still pending.
+    ///
+    /// This is also the call that keeps a phone honest about a session it already
+    /// has. It reads the socket while waiting and while live, so a kick, a refusal or
+    /// a goodbye arrives instead of the phone going on streaming into a slot that
+    /// nobody owns any more.
     pub async fn wait_for_ready(&mut self) -> BmpResult<bool> {
-        if !matches!(self.stats.state, SenderState::AwaitingHub) {
-            return Ok(self.is_live());
+        if matches!(self.stats.state, SenderState::Idle) {
+            return Ok(false);
         }
-        match self.await_ready(self.cfg.approval_timeout).await {
-            Ok(r) => {
-                self.apply_ready(r)?;
-                Ok(true)
+        if matches!(self.stats.state, SenderState::AwaitingHub) {
+            return match self.await_ready(self.cfg.approval_timeout).await {
+                Ok(ready) => {
+                    self.apply_ready(ready)?;
+                    Ok(true)
+                }
+                Err(BmpError::Timeout) => Ok(false),
+                Err(e) => Err(e),
+            };
+        }
+        // Live, or doubtful: read what the hub has said since we last looked, then
+        // answer from the state instead of from a promise nobody kept. A state that
+        // has already been refused or ended has nothing left to wait for.
+        if matches!(self.stats.state, SenderState::Live | SenderState::Reconnecting) {
+            self.pump(self.cfg.approval_timeout.min(HUB_SILENT)).await;
+        }
+        Ok(self.is_live())
+    }
+
+    /// Read and act on everything the hub has sent, waiting up to `budget` for the
+    /// last datagram, and return the state the phone is now in.
+    ///
+    /// Cheap when nothing arrived: whatever is already in the socket buffer is read
+    /// without waiting, because a kick has been waiting for us rather than the other
+    /// way round. `budget` zero means exactly that.
+    pub async fn pump(&mut self, budget: Duration) -> SenderState {
+        let mut buf = vec![0u8; codec::MAX_DATAGRAM_BYTES + 64];
+        let mut out = HubMsg::Ignored;
+        loop {
+            // Own statement, so no borrow of the link is held while the state moves.
+            let got = self.link.socket().try_recv_from(&mut buf);
+            match got {
+                Ok((n, from)) => {
+                    let hit = self.apply_datagram(&buf[..n], from);
+                    out = self.settle(out, hit);
+                }
+                // WouldBlock: the buffer is empty. A real error is no better, since
+                // there is nothing to read and the next beat reports the state.
+                Err(_) => break,
             }
-            Err(BmpError::Timeout) => Ok(false),
-            Err(e) => Err(e),
+        }
+        let until = Instant::now() + budget;
+        loop {
+            if out.is_final() {
+                break;
+            }
+            // The beat runs before the deadline check, so a zero budget still sends
+            // whatever is due: draining and being seen alive are one tick's work.
+            if self.beat().await.is_err() {
+                break;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let got = self
+                .link
+                .recv_timeout(&mut buf, left.min(BEAT))
+                .await
+                .unwrap_or(None);
+            if let Some((n, from)) = got {
+                let hit = self.apply_datagram(&buf[..n], from);
+                out = self.settle(out, hit);
+            }
+        }
+        self.stats.state.clone()
+    }
+
+    /// Fold one inbound result into what `pump` already reported, installing a
+    /// `Ready` because `pump` has no caller waiting for it.
+    fn settle(&mut self, seen: HubMsg, hit: HubMsg) -> HubMsg {
+        if seen.is_final() {
+            return seen;
+        }
+        match hit {
+            HubMsg::Ready(ready) => match self.apply_ready(ready.clone()) {
+                Ok(_) => HubMsg::Ready(ready),
+                Err(e) => {
+                    log::warn!("bmp source: a ready that cannot be used: {e}");
+                    HubMsg::Ignored
+                }
+            },
+            other => other,
+        }
+    }
+
+    /// Send whatever is due: the repeat pairing proof that recovers a lost `Ready`,
+    /// and the ping that keeps a waiting slot from being timed out.
+    ///
+    /// Awaiting an answer is precisely when a lost control datagram matters, so
+    /// neither is allowed to fail quietly.
+    async fn beat(&mut self) -> BmpResult<()> {
+        // Nothing to say once the hub has refused us or released us: only a link that
+        // is live, doubtful, or waiting on a human is worth reminding.
+        if !matches!(
+            self.stats.state,
+            SenderState::AwaitingHub | SenderState::Live | SenderState::Reconnecting
+        ) {
+            return Ok(());
+        }
+        let awaiting = matches!(self.stats.state, SenderState::AwaitingHub);
+        if awaiting
+            && self
+                .last_confirm
+                .map(|t| t.elapsed() >= CONFIRM_REPEAT)
+                .unwrap_or(true)
+        {
+            let token = self.sealed(MsgKind::PairConfirm, self.confirm_body())?;
+            let _ = self.link.send(&token, self.cfg.hub).await;
+            self.last_confirm = Some(Instant::now());
+        }
+        let due = if awaiting { PENDING_PING } else { Duration::from_secs(1) };
+        if self.last_ping.elapsed() >= due {
+            let ping = self.sealed(MsgKind::Keepalive, Vec::new())?;
+            let _ = self.link.send(&ping, self.cfg.hub).await;
+            self.last_ping = Instant::now();
+        }
+        Ok(())
+    }
+
+    /// Act on one inbound datagram. Only the configured hub's address is believed,
+    /// and only a datagram that opens under the session key is trusted.
+    fn apply_datagram(&mut self, bytes: &[u8], from: SocketAddr) -> HubMsg {
+        if from != self.cfg.hub {
+            return HubMsg::Ignored; // someone else's traffic, or a spoofed source address
+        }
+        self.last_rx = Some(Instant::now());
+        let Ok(h) = decode_header(bytes) else {
+            return HubMsg::Ignored;
+        };
+        let Ok(kind) = MsgKind::from_u8(h.kind) else {
+            return HubMsg::Ignored;
+        };
+        if kind == MsgKind::Reject {
+            // Plaintext: anyone on the LAN can send this, so it is evidence and not a
+            // verdict once a session exists. A phone still waiting has nothing better
+            // to act on, so it ends the wait; a live phone treats it as a reason to
+            // doubt the link and keep reading, because the hub it is really talking to
+            // would seal a `Goodbye` instead.
+            let reason = read_reject(bytes).unwrap_or(RejectReason::NotPaired);
+            if self.is_live() {
+                log::warn!("bmp source: an unauthenticated reject arrived while live");
+                return HubMsg::Ignored;
+            }
+            self.stats.state = SenderState::Rejected(reason);
+            return HubMsg::Refused(reason);
+        }
+        // The receive is its own statement so that no borrow of `self` is live while
+        // the replay guard below is consulted.
+        let opened = match self.session.as_ref() {
+            Some(s) => s.open(bytes),
+            None => return HubMsg::Ignored,
+        };
+        let Ok((hdr, payload)) = opened else {
+            return HubMsg::Ignored;
+        };
+        // It opened, so the header inside is authentic and its kind is the real one.
+        let Ok(inner) = MsgKind::from_u8(hdr.kind) else {
+            return HubMsg::Ignored;
+        };
+        // Only now that it opened is it worth asking whether it is new.
+        if !self.guard.check(hdr.seq, inner).is_accept() {
+            log::debug!("bmp source: dropping a stale sealed {inner:?}");
+            return HubMsg::Ignored;
+        }
+        match inner {
+            MsgKind::Ready => match Ready::read(&mut Reader::new(&payload)) {
+                Ok(r) => HubMsg::Ready(r),
+                Err(e) => {
+                    log::debug!("bmp source: unusable ready: {e}");
+                    HubMsg::Ignored
+                }
+            },
+            MsgKind::Goodbye => {
+                let reason = payload
+                    .first()
+                    .copied()
+                    .map(EndReason::from_u8)
+                    .unwrap_or_default();
+                // A refusal we already acted on is not reinterpreted by the goodbye
+                // that follows it: the first answer is the one the user sees.
+                if !matches!(self.stats.state, SenderState::Rejected(_)) {
+                    self.stats.end_reason = reason;
+                    self.stats.state = SenderState::Disconnected(reason);
+                }
+                log::info!(
+                    "bmp source: the hub ended this session ({})",
+                    reason.as_str()
+                );
+                HubMsg::Ended(reason)
+            }
+            // Proof that the hub is there and still knows us: the timestamp above is
+            // the whole response.
+            MsgKind::Keepalive | MsgKind::Stats | MsgKind::HelloAck => HubMsg::Ignored,
+            other => {
+                log::debug!("bmp source: unexpected sealed {other:?}");
+                HubMsg::Ignored
+            }
         }
     }
 
@@ -433,6 +695,9 @@ impl Sender {
         self.stream_id = 0;
         self.send = SendSeq::for_source();
         self.guard = ReplayGuard::for_phone();
+        self.last_confirm = None;
+        self.last_rx = None;
+        self.stats.end_reason = EndReason::Unknown;
         self.stats.state = SenderState::Idle;
     }
 
@@ -496,8 +761,13 @@ impl Sender {
         }
     }
 
-    /// Wait for the sealed `Ready`. A `Ready` we cannot open is not ours: ignore it
-    /// rather than treating a stranger's session as a failure.
+    /// Wait for the sealed `Ready`, repeating the confirm and pinging while we wait.
+    ///
+    /// Both ends have to cope with a lost control datagram. The phone cannot know
+    /// whether the hub is showing its code, waiting for a button, or never heard the
+    /// confirm at all, so it keeps asking; the hub answers a repeat confirm with a
+    /// fresh `Ready`. A `Ready` we cannot open is not ours, so it is ignored rather
+    /// than treated as a failure.
     async fn await_ready(&mut self, timeout: Duration) -> BmpResult<Ready> {
         if self.session.is_none() {
             return Err(BmpError::Protocol("no session"));
@@ -509,51 +779,25 @@ impl Sender {
             if left.is_zero() {
                 return Err(BmpError::Timeout);
             }
-            // The receive is its own statement so that no borrow of `self` is live
-            // while the replay guard below is consulted.
-            let got = self.link.recv_timeout(&mut buf, left).await?;
+            // Read in short slices: one long receive would sit in the kernel until the
+            // deadline and neither timer below would ever fire.
+            self.beat().await?;
+            let got = self.link.recv_timeout(&mut buf, left.min(BEAT)).await?;
             let Some((n, from)) = got else {
-                return Err(BmpError::Timeout);
-            };
-            if from != self.cfg.hub {
-                continue; // someone else's traffic, or a spoofed source address
-            }
-            let bytes = buf[..n].to_vec();
-            let Ok(h) = decode_header(&bytes) else {
                 continue;
             };
-            if h.kind == MsgKind::Reject as u8 {
-                return Err(rejected(&bytes));
-            }
-            if h.kind != MsgKind::Ready as u8 {
-                continue;
-            }
-            let opened = match self.session.as_ref() {
-                Some(s) => s.open(&bytes),
-                None => return Err(BmpError::Protocol("no session")),
-            };
-            let Ok((hdr, payload)) = opened else {
-                log::debug!("bmp source: unusable ready");
-                continue;
-            };
-            if hdr.kind != MsgKind::Ready as u8 {
-                continue;
-            }
-            // Only now that it opened is it worth asking whether it is new.
-            let verdict = self.guard.check(hdr.seq, MsgKind::Ready);
-            if !verdict.is_accept() {
-                log::debug!(
-                    "bmp source: dropping a {verdict:?} ready (seq {:#018x})",
-                    hdr.seq
-                );
-                continue;
-            }
-            match Ready::read(&mut Reader::new(&payload)) {
-                Ok(r) => return Ok(r),
-                Err(e) => {
-                    log::debug!("bmp source: unusable ready: {e}");
-                    continue;
+            match self.apply_datagram(&buf[..n], from) {
+                HubMsg::Ready(ready) => return Ok(ready),
+                HubMsg::Refused(reason) => {
+                    return Err(BmpError::Pairing(format!("hub refused: {}", reason.as_str())))
                 }
+                HubMsg::Ended(reason) => {
+                    return Err(BmpError::Pairing(format!(
+                        "hub ended the pairing: {}",
+                        reason.as_str()
+                    )))
+                }
+                HubMsg::Ignored => continue,
             }
         }
     }
@@ -626,5 +870,29 @@ mod tests {
             "verifying"
         );
         assert_eq!(SenderState::Rejected(RejectReason::Busy).as_str(), "rejected");
+        // The two states that replaced "it still says live" both have to be sayable.
+        assert_eq!(SenderState::Reconnecting.as_str(), "reconnecting");
+        assert_eq!(
+            SenderState::Disconnected(EndReason::Kicked).as_str(),
+            "disconnected"
+        );
+        assert_eq!(EndReason::Kicked.as_str(), "the PC disconnected this device");
+        // Every state must have a distinct name, or the UI cannot tell them apart.
+        let names: Vec<&str> = [
+            SenderState::Idle,
+            SenderState::Connecting,
+            SenderState::VerifyingSas { sas: String::new() },
+            SenderState::AwaitingHub,
+            SenderState::Live,
+            SenderState::Reconnecting,
+            SenderState::Disconnected(EndReason::Unknown),
+            SenderState::Rejected(RejectReason::Busy),
+            SenderState::Lost,
+        ]
+        .iter()
+        .map(|s| s.as_str())
+        .collect();
+        let unique: std::collections::HashSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), names.len(), "state names collide: {names:?}");
     }
 }

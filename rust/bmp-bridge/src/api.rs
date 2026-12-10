@@ -1170,7 +1170,6 @@ async fn drive(
     // the hub pulled for low latency.
     let clock = tokio::time::Instant::now();
     let mut sent_blocks: u64 = 0;
-    let mut last_ping = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
         // How many blocks should already be on the wire if we were keeping pace.
         let due = clock.elapsed().as_millis() as u64 / block_ms;
@@ -1179,9 +1178,12 @@ async fn drive(
             if !s.is_live() {
                 // connect() may have stopped waiting before a human pressed Allow.
                 // Keep reading so a late `Ready` still puts us live instead of leaving
-                // the phone stuck on "waiting for approval" with nothing ever sent.
-                let _ = s.wait_for_ready().await;
-                last_ping = std::time::Instant::now();
+                // the phone stuck on "waiting for approval" with nothing ever sent. A
+                // refusal lands in the sender's state, which is what the UI reads, so
+                // the error itself is only worth a line in the log.
+                if let Err(e) = s.wait_for_ready().await {
+                    log::info!("bmp source: the hub will not stream to us: {e}");
+                }
                 break;
             }
             let block = {
@@ -1212,16 +1214,14 @@ async fn drive(
             }
             let _ = s.send_pcm(&block).await;
             sent_blocks += 1;
-            last_ping = std::time::Instant::now();
         }
-        // Live but capture has not filled a block yet: keep the hub's slot warm so
-        // its drop timer does not release us mid-consent.
+        // Read the socket on every tick, live or not. A phone that only listens while
+        // it is waiting never notices the hub kicking it, refusing it or closing, and
+        // goes on believing it is streaming into a slot nobody owns. `pump` also owns
+        // the liveness ping, so a hub waiting for a human is kept warm too.
         {
             let mut s = sender.lock().await;
-            if s.is_live() && last_ping.elapsed() >= Duration::from_secs(1) {
-                let _ = s.keepalive().await;
-                last_ping = std::time::Instant::now();
-            }
+            s.pump(Duration::ZERO).await;
         }
         tokio::time::sleep(tick).await;
     }
