@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `announce`, `device_dto`, `device_hex`, `digit`, `drive`, `engine_dto`, `err`, `found_dto`, `goodbye`, `hub_slot`, `idle_hub_state`, `local_ip`, `parse_device`, `peer_dto`, `record_pump`, `set_source_control`, `snapshot`, `source_slot`, `state_dto`, `store_path`, `with_hub`
+// These functions are ignored because they are not marked as `pub`: `announce`, `device_dto`, `device_hex`, `digit`, `drive`, `engine_dto`, `err`, `found_dto`, `goodbye`, `has_backend_cached`, `hub_slot`, `identity_for`, `idle_hub_state`, `local_ip`, `parse_device`, `peer_dto`, `record_pump`, `refresh_has_backend`, `set_source_control`, `snapshot`, `source_slot`, `state_dto`, `store_path`, `with_hub`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `HubRuntime`, `SourceRuntime`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
@@ -311,8 +311,9 @@ class HubStartDto {
   /// Announce over mDNS so phones can find the hub without typing an address.
   final bool announce;
 
-  /// Stable identity label. Changing it changes the fingerprint, which forces
-  /// every paired phone to re-pair.
+  /// Ignored unless `BMP_IDENTITY_LABEL` is set; the hub's key is random and
+  /// persisted in `bmp-hub.key` next to the trust store. Present so callers can
+  /// still name a hub whose fingerprint they want fixed.
   final String identity;
 
   const HubStartDto({
@@ -707,7 +708,10 @@ class SourceStartDto {
   final String name;
   final String platform;
 
-  /// Stable identity label; persisted by the app so re-pairing is not needed.
+  /// A per-install secret the app generated itself and keeps in private storage;
+  /// hashed into this phone's key pair, so it must be unguessable and it must
+  /// survive restarts. `Settings.Secure.ANDROID_ID` is neither private nor high
+  /// entropy — do not use it. Empty falls back to a fixed label (re-pair every run).
   final String identity;
   final bool preferOpus;
   final int bitrate;

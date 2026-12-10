@@ -51,6 +51,22 @@ double peakOf(Float32List samples) {
   return peak;
 }
 
+/// The per-install secret could not be read from the Android side.
+///
+/// The identity is a private key, not a display label: the hub derives the
+/// device id from it. Substituting a public constant would make every phone that
+/// hit the failure share one secret, so two devices would look like one and a
+/// stolen pairing record could not be told from the real one. Better to stop and
+/// say so than to pair on something guessable.
+class CaptureIdentityUnavailable implements Exception {
+  const CaptureIdentityUnavailable(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class AudioCapture {
   /// The channels can be swapped out so `flutter test` can feed fake capture
   /// blocks without an Android device underneath.
@@ -97,8 +113,23 @@ class AudioCapture {
   /// derived from this (`identity_for` in `rust/bmp-bridge/src/api.rs`), so it has to
   /// survive restarts and it must not be guessable: the Kotlin side generates 32
   /// random bytes on first launch and keeps them in private preferences.
-  Future<String> identity({String fallback = 'bmp-phone'}) =>
-      _text('identity', fallback);
+  ///
+  /// Throws [CaptureIdentityUnavailable] rather than falling back to a constant:
+  /// a phone that cannot read its own secret must not pair as if it had one.
+  Future<String> identity() async {
+    final String? stored;
+    try {
+      stored = await _control.invokeMethod<String>('identity');
+    } catch (e) {
+      throw CaptureIdentityUnavailable(
+          'Android did not answer the identity request: $e');
+    }
+    if (stored == null || stored.isEmpty) {
+      throw CaptureIdentityUnavailable(
+          'Android has no stored identity for this install');
+    }
+    return stored;
+  }
 
   /// What to show on the hub's peer row, e.g. "Pixel 8".
   Future<String> deviceName({String fallback = 'Android phone'}) =>

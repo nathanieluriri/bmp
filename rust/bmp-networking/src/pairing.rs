@@ -23,10 +23,11 @@
 //! stream id, or a plaintext `Goodbye` can cut the user's audio.
 
 use bmp_common::{
-    decode_header, encode_packet_plain, BmpError, BmpResult, CodecId, DeviceId,
+    decode_header, encode_packet_plain, seq_class_matches, BmpError, BmpResult, CodecId, DeviceId,
     Handshake, Header, Hello, Identity, MsgKind, PeerRecord, Reader, Ready, RejectReason, Session,
     Writer,
-    CAP_ENCRYPTION, HEADER_LEN, PROTOCOL_VERSION, STANDARD_CHANNELS, STANDARD_SAMPLE_RATE,
+    CAP_ENCRYPTION, CAP_SEQ_NAMESPACE, HEADER_LEN, PROTOCOL_VERSION, STANDARD_CHANNELS,
+    STANDARD_SAMPLE_RATE,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -157,6 +158,9 @@ pub fn read_hello(packet: &[u8]) -> BmpResult<Hello> {
 
 /// The sealed `PairConfirm` a source sends to prove it derived the session key.
 pub fn confirm_packet(session: &Session, stream_id: u32, seq: u64) -> BmpResult<Vec<u8>> {
+    // A control number without the class bit would be indistinguishable from an
+    // audio number, which is the nonce collision this layout exists to prevent.
+    debug_assert!(seq_class_matches(seq, MsgKind::PairConfirm), "seq {seq:#018x} is not a control number");
     let mut w = Writer::new();
     PairConfirmBody(session.confirm_token()).write(&mut w);
     let mut h = Header::new(MsgKind::PairConfirm, stream_id);
@@ -205,6 +209,7 @@ pub fn ready_packet(
     let mut w = Writer::new();
     ready.write(&mut w);
     let mut h = Header::new(MsgKind::Ready, stream_id);
+    debug_assert!(seq_class_matches(seq, MsgKind::Ready), "seq {seq:#018x} is not a control number");
     h.seq = seq;
     h.ts_us = now_us();
     session.seal(h, &w.finish())
@@ -243,6 +248,7 @@ pub fn read_reject(packet: &[u8]) -> BmpResult<RejectReason> {
         3 => RejectReason::Busy,
         4 => RejectReason::VersionMismatch,
         5 => RejectReason::RateLimited,
+        6 => RejectReason::UpdateRequired,
         _ => RejectReason::NotPaired,
     })
 }
@@ -255,10 +261,19 @@ pub fn seal_control(
     seq: u64,
     payload: &[u8],
 ) -> BmpResult<Vec<u8>> {
+    debug_assert!(seq_class_matches(seq, kind), "seq {seq:#018x} is not a {kind:?} number");
     let mut h = Header::new(kind, stream);
     h.seq = seq;
     h.ts_us = now_us();
     session.seal(h, payload)
+}
+
+/// Does this peer namespace its sequence numbers the way this build does?
+///
+/// Not optional either: a peer that counts one flat sequence across every
+/// direction and class would seal two different datagrams under one nonce.
+pub fn can_namespace(hello: &Hello) -> bool {
+    hello.capabilities & CAP_SEQ_NAMESPACE != 0
 }
 
 /// Does this peer support the one thing we cannot do without?
@@ -301,7 +316,7 @@ fn hello_packet_raw(role: u8, identity: &Identity, device_id: DeviceId, name: &s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bmp_common::{Identity, PeerStore, ROLE_HUB, ROLE_SOURCE};
+    use bmp_common::{Identity, PeerStore, ROLE_HUB, ROLE_SOURCE, SEQ_CLASS_BIT, SEQ_DIR_BIT};
 
     struct Fix {
         hub: Identity,
@@ -380,7 +395,7 @@ mod tests {
     fn confirm_proves_key_possession_and_is_checked() {
         let f = fix("confirm");
         let (hub, phone) = paired(&f);
-        let p = confirm_packet(&phone, 7, 1).unwrap();
+        let p = confirm_packet(&phone, 7, SEQ_CLASS_BIT | 1).unwrap();
         let (h, body) = hub.open(&p).unwrap();
         assert_eq!(h.kind, MsgKind::PairConfirm as u8);
         assert_eq!(h.stream, 7);
@@ -393,7 +408,8 @@ mod tests {
     fn ready_negotiates_codec_and_buffer() {
         let f = fix("ready");
         let (hub, phone) = paired(&f);
-        let p = ready_packet(&hub, 11, CodecId::Opus, 80, 96_000, 3).unwrap();
+        let p = ready_packet(&hub, 11, CodecId::Opus, 80, 96_000, SEQ_DIR_BIT | SEQ_CLASS_BIT | 1)
+            .unwrap();
         let r = read_ready(&phone, &p).unwrap();
         assert_eq!(r.codec, CodecId::Opus as u8);
         assert_eq!(r.stream_id, 11);
@@ -428,7 +444,8 @@ mod tests {
         )
         .unwrap();
         let other_session = source_finish(hs2, &est.ack, None).unwrap();
-        let p = ready_packet(&hub, 1, CodecId::PcmS16, 80, 0, 0).unwrap();
+        let p = ready_packet(&hub, 1, CodecId::PcmS16, 80, 0, SEQ_DIR_BIT | SEQ_CLASS_BIT | 1)
+            .unwrap();
         assert!(read_ready(&other_session, &p).is_err());
         // ... and the real peer can.
         assert!(read_ready(&phone, &p).is_ok());
@@ -523,6 +540,7 @@ mod tests {
             RejectReason::Busy,
             RejectReason::VersionMismatch,
             RejectReason::RateLimited,
+            RejectReason::UpdateRequired,
         ] {
             let p = reject_packet(r, 3);
             assert_eq!(read_reject(&p).unwrap(), r);
@@ -533,7 +551,7 @@ mod tests {
     fn sealed_control_messages_survive_the_round_trip() {
         let f = fix("control");
         let (hub, phone) = paired(&f);
-        let p = seal_control(&phone, MsgKind::Stats, 5, 9, b"hello").unwrap();
+        let p = seal_control(&phone, MsgKind::Stats, 5, SEQ_CLASS_BIT | 1, b"hello").unwrap();
         let (h, body) = hub.open(&p).unwrap();
         assert_eq!(h.kind, MsgKind::Stats as u8);
         assert_eq!(body, b"hello");

@@ -89,16 +89,43 @@ void main() {
       expect(await capture.available(), isFalse);
     });
 
-    test('identity and name fall back to constants instead of throwing',
+    test('identity refuses a constant where the name still falls back',
         () async {
-      expect(await capture.identity(), 'bmp-phone');
+      // The name is only what the hub displays, so a constant is harmless. The
+      // identity is the phone's secret, and one public constant would be shared
+      // by every phone that lost its preferences, so it must throw instead.
+      await expectLater(
+          capture.identity(), throwsA(isA<CaptureIdentityUnavailable>()));
       expect(await capture.deviceName(), 'Android phone');
     });
 
-    test('the fallback identity is usable as a pairing label', () async {
-      // The hub derives the device id from this label, so two phones must not be
-      // forced to share one by an empty string.
-      expect(await capture.identity(), isNotEmpty);
+    test('an empty stored identity is not usable as a pairing label', () async {
+      // The hub derives the device id from this string, so an empty answer must
+      // not quietly become some default that two phones then share.
+      final binding = TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('bmp.test/empty-identity');
+      binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async => '');
+      final c = AudioCapture(
+        control: channel,
+        audio: const EventChannel('bmp.test/absent'),
+        net: const MethodChannel('bmp.test/absent'),
+      );
+      await expectLater(
+          c.identity(), throwsA(isA<CaptureIdentityUnavailable>()));
+    });
+
+    test('a stored identity is handed back unchanged', () async {
+      final binding = TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('bmp.test/stored-identity');
+      binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async => 'aabbccddeeff');
+      final c = AudioCapture(
+        control: channel,
+        audio: const EventChannel('bmp.test/absent'),
+        net: const MethodChannel('bmp.test/absent'),
+      );
+      expect(await c.identity(), 'aabbccddeeff');
     });
   });
 }

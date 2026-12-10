@@ -360,12 +360,13 @@ async fn every_audio_datagram_on_the_wire_is_sealed() {
     let h = decode_header(&packet).expect("header");
     assert!(h.encrypted(), "FLAG_ENCRYPTED must be set: {h:?}");
     assert_eq!(h.kind, MsgKind::Audio as u8);
-    assert_eq!(h.seq, 0);
+    // The first number in the phone to PC audio namespace, which starts at 1.
+    assert_eq!(h.seq, 1);
 
     // The hub opens it...
     let (h2, body) = hub.open_from(PHONE, &packet).expect("authenticate");
     assert_eq!(h2.kind, MsgKind::Audio as u8);
-    assert_eq!(h2.seq, 0);
+    assert_eq!(h2.seq, 1);
     // payload_len counts the 16 byte GCM tag; open() returns only the plaintext.
     assert_eq!(body.len() + 16, h.payload_len as usize);
     assert!(body.iter().any(|&b| b != 0), "payload is the encoded block");
@@ -666,6 +667,7 @@ fn reject_reasons_are_explainable() {
         RejectReason::Busy,
         RejectReason::VersionMismatch,
         RejectReason::RateLimited,
+        RejectReason::UpdateRequired,
     ] {
         let text = r.as_str();
         assert!(text.len() > 10, "{text:?}");

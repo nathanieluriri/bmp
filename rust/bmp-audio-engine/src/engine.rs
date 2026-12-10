@@ -33,6 +33,18 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+/// How full the pump may make the decoupled output ring, in milliseconds of
+/// device audio. A WASAPI callback asks for 10 ms or less, so every frame kept
+/// beyond a few callbacks is latency the user hears, not cushion.
+pub const RING_FILL_TARGET_MS: u32 = 40;
+
+/// The same cushion in low latency mode.
+pub const RING_FILL_TARGET_LOW_LATENCY_MS: u32 = 20;
+
+/// Extra cushion the pump adds each time the device reports a new underrun,
+/// until the ring stops running dry or the ring capacity is reached.
+pub const RING_FILL_STEP_MS: u32 = 10;
+
 /// Everything the engine needs to run.
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -44,7 +56,10 @@ pub struct EngineConfig {
     /// Post-mix trim, independent of per-source volume.
     pub master_gain: f32,
     pub mix: MixStrategy,
-    /// Depth of the decoupled output ring, in milliseconds of device audio.
+    /// Capacity of the decoupled output ring, in milliseconds of device audio.
+    /// The pump only fills it to [`EngineConfig::ring_fill_target_ms`], so this
+    /// is the headroom an underrunning device can grow into, not the depth the
+    /// device normally plays behind.
     pub ring_ms: u32,
     /// Pump thread period.
     pub tick_ms: u64,
@@ -84,6 +99,17 @@ impl EngineConfig {
     pub fn with_low_latency(mut self, on: bool) -> Self {
         self.low_latency = on;
         self
+    }
+
+    /// How full the pump is allowed to make the output ring before an underrun
+    /// forces it to grow. This is the part of the path that `buffer_ms` cannot
+    /// shrink, so low latency mode has to cut it too.
+    pub fn ring_fill_target_ms(&self) -> u32 {
+        if self.low_latency {
+            RING_FILL_TARGET_LOW_LATENCY_MS
+        } else {
+            RING_FILL_TARGET_MS
+        }
     }
 
     /// Inline configuration for offline rendering.
@@ -365,6 +391,8 @@ pub struct AudioEngine {
     master: Arc<AtomicU32>,
     counters: Arc<MixCounters>,
     tick: Arc<AtomicU64>,
+    /// How much audio the pump keeps queued ahead of the device, in frames.
+    fill_target: Arc<AtomicU64>,
     pump: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     playing: AtomicBool,
@@ -398,6 +426,7 @@ impl AudioEngine {
             master,
             counters: Arc::new(MixCounters::default()),
             tick,
+            fill_target: Arc::new(AtomicU64::new(0)),
             pump: None,
             stop: Arc::new(AtomicBool::new(false)),
             playing: AtomicBool::new(false),
@@ -471,22 +500,55 @@ impl AudioEngine {
         let ring_frames = ((device_rate as u64 * self.cfg.ring_ms as u64 / 1000) as usize)
             .max(chain.block * 4)
             .next_power_of_two();
+        // Capacity is only the ceiling. Filling it to the brim queued 341 ms of
+        // audio ahead of the device at 48 kHz, which is latency nothing in the
+        // config could shrink, so the pump stops at a target instead.
+        let target_frames = ((device_rate as u64 * self.cfg.ring_fill_target_ms() as u64) / 1000)
+            as usize;
+        let target_frames = target_frames.max(chain.block).min(ring_frames);
+        self.fill_target
+            .store(target_frames as u64, Ordering::Relaxed);
 
         let stream: Box<dyn RenderStream> = if decoupled {
             let (mut prod, cons): (HeapProd<f32>, HeapCons<f32>) =
                 HeapRb::<f32>::new(ring_frames * ch).split();
             let stop = self.stop.clone();
+            let counters = self.sink.counters();
+            let target = self.fill_target.clone();
+            let step_frames =
+                ((device_rate as u64 * RING_FILL_STEP_MS as u64) / 1000) as usize;
             let chunk = chain.block * ch;
             let handle = std::thread::Builder::new()
                 .name("bmp-pump".into())
                 .spawn(move || {
                     // Two blocks per tick so a late wake-up cannot starve the ring.
                     let mut buf = vec![0.0f32; chunk * 2];
+                    let mut seen_underruns = counters.underruns();
                     while !stop.load(Ordering::Relaxed) {
-                        let want = buf.len().min(prod.vacant_len());
+                        let underruns = counters.underruns();
+                        if underruns > seen_underruns {
+                            // The device wants more cushion than the target
+                            // gives it: grow the target (never past the ring
+                            // capacity) until the ring stops running dry.
+                            seen_underruns = underruns;
+                            let grown = (target.load(Ordering::Relaxed) as usize)
+                                .saturating_add(step_frames)
+                                .min(ring_frames);
+                            target.store(grown as u64, Ordering::Relaxed);
+                        }
+                        let room = (target
+                            .load(Ordering::Relaxed)
+                            .saturating_sub((prod.occupied_len() / ch) as u64)
+                            as usize)
+                            * ch;
+                        // Whole frames only: `Chain::fill` leaves the tail of a
+                        // partial frame untouched, and stale samples must never
+                        // reach the device.
+                        let want = (buf.len().min(room).min(prod.vacant_len()) / ch) * ch;
                         if want == 0 {
-                            // The device is consuming slower than we produce:
-                            // wait rather than push silence ahead of the timeline.
+                            // Either the ring is already at its target, or the
+                            // device is consuming slower than we produce: wait
+                            // rather than push audio ahead of the timeline.
                             std::thread::sleep(std::time::Duration::from_millis(1));
                             continue;
                         }
@@ -748,6 +810,14 @@ impl AudioEngine {
 
     pub fn sink_frames(&self) -> u64 {
         self.sink.counters().frames()
+    }
+
+    /// How much audio the pump currently keeps queued ahead of the device, in
+    /// frames. Starts at the configured cushion and grows when the device
+    /// underruns, never past the ring capacity. Zero until [`AudioEngine::play`]
+    /// has run.
+    pub fn fill_target_frames(&self) -> usize {
+        self.fill_target.load(Ordering::Relaxed) as usize
     }
 
     /// Stop an on-demand sink and take its WAV. Empty for device sinks.
