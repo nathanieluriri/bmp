@@ -8,7 +8,7 @@
 //! a person to press a button.
 
 use bmp_audio_engine::{AudioEngine, EngineConfig, FileSink};
-use bmp_common::{decode_header, DeviceId, Identity, MsgKind, PcmFormat};
+use bmp_common::{decode_header, DeviceId, EndReason, Identity, MsgKind, PcmFormat};
 use bmp_networking::{EngineSink, Hub, HubConfig, Sender, SenderConfig, SenderState, UdpLink};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -94,6 +94,20 @@ async fn stream(s: &mut Sender, ms: usize) {
     }
 }
 
+/// How many audio packets the hub has counted so far. The hub reads its socket on its
+/// own task, so a claim about what it received has to wait for that task instead of
+/// assuming it already ran; the bound is generous, not a substitute for the assertion.
+async fn audio_at(hub: &Hub, dev: [u8; 8]) -> u64 {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let got = hub.peer_for(dev).map(|p| p.audio_packets).unwrap_or(0);
+        if got > 0 || Instant::now() >= until {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 // -------------------------------------------------------------------- relay --
 
 /// A UDP relay that can be told to blackhole the hub's `Ready`, which is how a
@@ -102,12 +116,19 @@ async fn stream(s: &mut Sender, ms: usize) {
 struct Relay {
     addr: SocketAddr,
     drop_ready: Arc<AtomicBool>,
+    mute: Arc<AtomicBool>,
     saw: Arc<Mutex<Vec<Option<MsgKind>>>>,
 }
 
 impl Relay {
     fn allow(&self) {
         self.drop_ready.store(false, Ordering::Relaxed);
+    }
+
+    /// Stop delivering anything the hub sends, in both directions of the pairing: a
+    /// phone keeps transmitting, but the PC might as well not exist.
+    fn set_mute(&self, on: bool) {
+        self.mute.store(on, Ordering::Relaxed);
     }
 
     /// How many datagrams the hub sent actually reached the phone.
@@ -125,12 +146,14 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
     let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind relay"));
     let addr = sock.local_addr().expect("relay addr");
     let drop_ready = Arc::new(AtomicBool::new(drop_ready));
+    let mute = Arc::new(AtomicBool::new(false));
     let saw: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
     let phone: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
 
-    let (s, d, v, p) = (
+    let (s, d, m, v, p) = (
         Arc::clone(&sock),
         Arc::clone(&drop_ready),
+        Arc::clone(&mute),
         Arc::clone(&saw),
         Arc::clone(&phone),
     );
@@ -144,6 +167,9 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
             if from == hub_addr {
                 // Dropped on purpose: recorded, never delivered to the phone.
                 if d.load(Ordering::Relaxed) && kind == Some(MsgKind::Ready) {
+                    continue;
+                }
+                if m.load(Ordering::Relaxed) {
                     continue;
                 }
                 v.lock().unwrap().push(kind);
@@ -161,6 +187,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
     Relay {
         addr,
         drop_ready,
+        mute,
         saw,
     }
 }
@@ -246,7 +273,11 @@ async fn a_phone_waiting_for_approval_keeps_its_slot_and_survives_a_late_allow()
     assert!(s.is_live());
     assert_eq!(s.sas(), sas, "waiting for approval must not re-handshake");
     stream(&mut s, 100).await;
-    assert!(hub.peer_for(PHONE).expect("peer").audio_packets > 0);
+    let heard = audio_at(&hub, PHONE).await;
+    assert!(
+        heard > 0,
+        "the hub allowed this phone and then dropped every packet it sent"
+    );
 
     stop.store(true, Ordering::Relaxed);
 }
@@ -315,6 +346,150 @@ async fn a_refused_pairing_stops_saying_waiting_for_approval() {
         s.state()
     );
     assert!(s.send_pcm(&tone(10, 440.0)).await.is_err());
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 4. Once the stream is up the phone knows nothing more: the hub answers no
+/// packet, so "connected" is a claim about a datagram that arrived seconds ago. The
+/// PC has to keep saying what it sees, and the phone has to listen.
+#[tokio::test]
+async fn a_streaming_phone_knows_the_hub_is_answering_it() {
+    let (hub, stop) = spawn("answer", auto()).await;
+    let mut s = sender(hub.addr().expect("hub addr"), Duration::from_millis(500)).await;
+    s.connect(&Identity::from_label("phone-answer"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    assert!(s.is_live());
+
+    // One and a half seconds of a normal, healthy uplink, read the way the sender
+    // loop reads it.
+    let until = Instant::now() + Duration::from_millis(1_500);
+    while Instant::now() < until {
+        stream(&mut s, 100).await;
+        s.pump(Duration::from_millis(50)).await;
+    }
+    let age = s.hub_age().unwrap_or(Duration::from_secs(u64::MAX));
+    assert!(
+        age < Duration::from_millis(1_000),
+        "the phone streamed for 1.5 s and heard nothing back from the PC for {age:?}",
+    );
+    assert!(
+        s.stats().packets > 0,
+        "this test is only meaningful if audio went out"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Items 6 and 1. The Wi-Fi sleeps: the phone keeps transmitting into a relay that
+/// delivers, but nothing comes back. A phone that cannot see the PC must stop saying
+/// it is streaming, and when the network returns it must find the session again with
+/// nobody pressing anything.
+#[tokio::test]
+async fn a_phone_that_stops_hearing_the_hub_says_so_and_finds_it_again() {
+    let (hub, stop) = spawn("dropout", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let id = Identity::from_label("phone-drop");
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&id, DeviceId(PHONE), None).await.expect("pair");
+    assert!(s.is_live());
+    stream(&mut s, 100).await;
+
+    wire.set_mute(true);
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert!(
+        !matches!(s.state(), SenderState::Live),
+        "after 3 s with no answer at all the phone still says it is streaming: {:?}",
+        s.state()
+    );
+
+    // The network comes back. Recovery is the sender's job, not a second pairing.
+    wire.set_mute(false);
+    let until = Instant::now() + Duration::from_secs(15);
+    while !s.is_live() && Instant::now() < until {
+        if matches!(
+            s.state(),
+            SenderState::Reconnecting | SenderState::Disconnected(_)
+        ) {
+            let _ = s.connect(&id, DeviceId(PHONE), None).await;
+        }
+        s.pump(Duration::from_millis(200)).await;
+    }
+    assert!(
+        s.is_live(),
+        "a phone that lost the PC and found the network again must recover on its own: {:?}",
+        s.state()
+    );
+    stream(&mut s, 200).await;
+    let heard = audio_at(&hub, PHONE).await;
+    assert!(
+        heard > 0,
+        "the phone says it recovered, but the PC never got the audio"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 5, the PC kill. The hub's loop is ending, so it says so under the session
+/// key, and the phone reports the reason instead of a timeout it has to guess at.
+#[tokio::test]
+async fn a_phone_reports_that_the_pc_closed() {
+    let (hub, stop) = spawn("closed", auto()).await;
+    let mut s = sender(hub.addr().expect("hub addr"), Duration::from_millis(500)).await;
+    s.connect(&Identity::from_label("phone-closed"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    assert!(s.is_live());
+    stream(&mut s, 100).await;
+
+    stop.store(true, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let live = s.wait_for_ready().await.unwrap_or(true);
+    assert!(!live, "the PC is gone and the phone still says it is streaming");
+    assert_eq!(
+        s.state(),
+        SenderState::Disconnected(EndReason::HubStopping),
+        "closing BMP has to be distinguishable from a dropout: {:?}",
+        s.state()
+    );
+    assert_eq!(s.stats().end_reason, EndReason::HubStopping);
+}
+
+/// The Done-when bar itself: within three seconds of the PC changing its mind, the
+/// two screens have to say the same thing, because a person is looking at both.
+#[tokio::test]
+async fn the_two_ends_agree_within_three_seconds() {
+    let (hub, stop) = spawn("agree", auto()).await;
+    let mut s = sender(hub.addr().expect("hub addr"), Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-agree"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert_eq!(
+        hub.peer_for(PHONE).expect("peer").accepted,
+        s.is_live(),
+        "the two ends disagree about a healthy link"
+    );
+
+    // Now the hub ends it, alone, and the phone has to catch up on its own.
+    hub.disconnect(PHONE);
+    let until = Instant::now() + Duration::from_secs(3);
+    while s.is_live() && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert!(
+        !s.is_live(),
+        "three seconds after the PC released the slot, the phone still says it is streaming: {:?}",
+        s.state()
+    );
+    assert!(
+        hub.peers().iter().all(|p| p.device_id != PHONE),
+        "the hub kept the slot it just released"
+    );
 
     stop.store(true, Ordering::Relaxed);
 }
