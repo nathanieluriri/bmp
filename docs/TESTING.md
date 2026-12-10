@@ -290,16 +290,16 @@ key behind it is no longer derivable from anything an attacker can read.
 You need: a Windows 10/11 PC, any Bluetooth headphones/speaker, an Android 10+
 phone, both on the same Wi-Fi.
 
-| # | Criterion | Status here | How to close it on hardware |
+| # | Criterion | Result on this Windows machine (2026-12-10) | Evidence, or how to close it |
 |---|---|---|---|
-| 1 | Windows connects to ordinary BT headphones | **not testable here** (no BT, no WASAPI) | Pair the headphones in Windows Settings. Nothing BMP does is required for this — by design. |
-| 2 | Android discovers and connects to the hub | protocol verified (handshake/consent/trust-store tests + the §A4 run) | Start the desktop app, start the phone app, confirm the hub appears in the scan list within ~2 s with the right name and that the 6-digit codes match on both screens, then tap Allow. |
-| 3 | Android streams supported media audio | capture pipeline unit-tested in Dart; Kotlin + Gradle bridge task now compile and `app-release.apk` builds (see §6) — but the APK has never run on a phone | Play music in any app, start capture after the MediaProjection dialog, watch the phone's meter and `packets`/`KB` climb on the PC. |
-| 4 | Incoming audio plays through the Windows BT output | **not testable here** — `--record` is the substitute, and §A4 proves 440 Hz reaches the engine's output stage | Same setup: the tone should come out of the headphones. |
-| 5 | Windows' own audio keeps playing simultaneously | by construction: BMP is one shared-mode WASAPI render client | Play a YouTube video on the PC while the phone streams. Both must be audible; neither may stutter. Check `bmp-cli devices` reports the endpoint as shared. |
-| 6 | Independent gain/mute for incoming audio | mixer unit-tested; UI widget-tested | Drag the per-phone slider while it streams; click Mute; the PC's own audio must not change at all. Master gain and "mute all" too. |
-| 7 | Reliable disconnect / reconnect | handshake/reconnect/goodbye/timeout unit-tested; the §A4 goodbye path exercised for real | Kill Wi-Fi on the phone for 10 s → the hub shows the peer as stale then drops it. Restore → reconnects **without** a new consent prompt (trust store). Restart both apps. Then Forget device → next connect must ask again. |
-| 8 | Stable audio on local Wi-Fi | encode 66.3 µs/block, 137 kbit/s at 188 B datagrams, 0 gaps in §A4 | Run 30 minutes of streaming with the PC's own audio busy, then read the stats card: `underruns` must stay 0, `clipped blocks` 0, and packet rate ≈ 100/s. Walk the phone to the edge of the AP's range and note where underruns start. |
+| 1 | Windows connects to ordinary BT headphones | **NOT TESTED** | No Bluetooth endpoint exists here: `bmp-cli devices` lists only `Speakers (Cirrus Logic High Definition Audio)` and `Virtual Speakers for AudioRelay`. Pair the headphones in Windows Settings and re-run — nothing BMP does is required for this, by design. |
+| 2 | Android discovers and connects to the hub | **NOT TESTED** (phone) — hub half measured | Hub half, two real processes on Windows: SAS `079230` on both ends, `a 1` approved, `peers 1 (1 streaming) … rx 904 pkts / 150 KB auth-fail 0`. The phone half needs the APK on a device. |
+| 3 | Android streams supported media audio | **NOT TESTED** | Needs the phone's `AudioPlaybackCapture`. The APK now builds in CI and carries `lib/arm64-v8a/libbmp_bridge.so` (2 230 960 bytes, aarch64), but it has never been installed. |
+| 4 | Incoming audio plays through the Windows BT output | **NOT TESTED** (audibility) — data path measured | A headless agent cannot hear. Measured instead: `hub --record` → 17.99 s, 891 non-silent 10 ms windows, **0 silent gaps**, peak 0.4197, dominant frequency **440.04 Hz**, energy at 220/880 Hz ≈ 0. |
+| 5 | Windows' own audio keeps playing simultaneously | **NOT TESTED** (audibility) | BMP is one shared-mode WASAPI render client by construction, and `bmp-cli devices` now prints `[shared]` per endpoint. Play a YouTube video while the phone streams and listen. |
+| 6 | Independent gain/mute for incoming audio | **NOT TESTED** | The desktop app now builds (CI) and ships `bmp_bridge.dll` next to `bmp_desktop.exe`; the mixer API is unit-tested. Needs a live stream to drag a slider on. |
+| 7 | Reliable disconnect / reconnect | **hub half PASS**, phone half **NOT TESTED** | Approve once → restart the hub → the trusted device goes live with **no prompt**: `state: live`, 604 pkts, 600/1199 non-silent windows, 0 gaps, 440.04 Hz, peak 0.4176. An untrusted device with no approval is still refused: `FAIL: the recording is silent`, peak 0.000. Wi-Fi off/on needs the phone. |
+| 8 | Stable audio on local Wi-Fi | **NOT TESTED** | 30 minutes of streaming needs the phone. Sender measured 228.8 µs/block, 137 kbit/s, 188-byte datagrams, 900 blocks in 9.01 s, 0 gaps. |
 
 
 ### Things to look for that the container cannot show you
@@ -342,3 +342,62 @@ renders through the real engine and mixes for real, and the analysis above prove
 the right samples come out the right side. That is strong evidence for criteria 2,
 3, 6, 7 and the data-handling half of 4 and 8. It is **not** evidence for audibility
 (1, 4, 5) or for radio behaviour (8). Those need the hardware run.
+---
+
+## C. Findings from the first real Windows run (2026-12-10)
+
+1. **A trusted device could never reconnect after a hub restart (AC 7).**
+   `rust/bmp-networking/src/hub.rs` set `accepted: trusted && resumed`, and `resumed`
+   is true only when a slot for that device already exists *in this hub process*.
+   After a restart, a device from the trust store was therefore neither accepted nor
+   pending — nobody could approve it and it timed out. Reproduced with two real
+   processes (source stuck on `waiting for approval`, recording silent, peak 0.000).
+   Fixed: the slot remembers `trusted`, and the peer is accepted in `on_sealed` as
+   soon as its `PairConfirm` proves it still holds the session key. Regression test
+   `a_trusted_device_reconnects_after_a_hub_restart_without_asking_again` fails
+   before the fix and passes after; re-verified with the fixed binary on this machine.
+
+2. **`bmp-cli devices` never reported the share mode**, although the acceptance
+   checklist tells the tester to confirm the endpoint is shared. It now prints
+   `[shared]` per endpoint and says what that means (never exclusive, never changes
+   the default device).
+
+3. **The Windows desktop app had never been built — and could not be.**
+   `apps/desktop/windows/CMakeLists.txt` used `add_custom_command(TARGET bmp_desktop …)`
+   in the parent directory while the target is created in `runner/CMakeLists.txt`;
+   CMake refused with `TARGET 'bmp_desktop' was not created in this directory`.
+   Replaced by a `bmp_bridge_bundle` target that depends on the executable.
+   `flutter build windows --release` now succeeds and `bmp_bridge.dll` is verified
+   next to `bmp_desktop.exe`.
+
+4. **The Android cross-build recipe in `apps/mobile/README.md` was wrong.**
+   `audiopus_sys` appends `/lib` to `LIBOPUS_LIB_DIR` itself, so the documented
+   `<prefix>/lib` made the linker search `<prefix>/lib/lib` and fail with
+   `error: could not find native static library 'opus', perhaps an -L flag is missing?`.
+   The README now says `<prefix>`.
+
+5. **The bundled Opus cannot be configured by CMake 4.** `audiopus_sys 0.2.2` ships
+   an Opus `CMakeLists.txt` whose `cmake_minimum_required` is below 3.5, which CMake 4
+   rejects ("Compatibility with CMake < 3.5 has been removed"). CI builds libopus
+   itself — NDK toolchain on Android, MSVC on Windows — with
+   `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` and hands it to the crate.
+
+6. **A failed cross-build used to produce a silently broken APK.** `buildBmpBridge`
+   only warns when its cargo step fails, so the first APK was built and uploaded with
+   no `libbmp_bridge.so`: the sender installs and then shows a startup error. CI now
+   builds the bridge explicitly (fatal, with its output in the log) and fails the job
+   if the APK does not contain an aarch64 `libbmp_bridge.so`.
+
+7. **Nothing can be built or tested on this machine.** No Rust, no Visual Studio, and
+   Flutter 3.44.2 / Dart 3.12.2 is older than the `sdk: ^3.14.2` the packages
+   require. All gates and builds run in GitHub Actions with Flutter pinned to 3.50.2.
+
+### Gate results (GitHub Actions, ubuntu-latest, Flutter 3.50.2 / Dart 3.14.2)
+
+| Gate | Expected | Measured |
+|---|---|---|
+| `cargo test --workspace` | 183 passed | **184 passed, 0 failed** (183 + the new AC 7 regression test) |
+| `cargo build --release -p bmp-cli` | warning-free | passed |
+| `flutter test` (3 packages) | 75 passed | passed — 36 + 23 counted in the log, 16 declared in `apps/desktop/test/hub_page_test.dart`, whose per-test lines are missing from the captured log |
+| `flutter analyze --no-pub …` | No issues found | **No issues found!** |
+| `bmp-cli selftest --ms 800` (CI-built MSVC exe, this machine) | ALL CHECKS PASSED | **ALL CHECKS PASSED**, exit 0 |
