@@ -24,10 +24,22 @@ jobs:
           flutter-version: 3.50.2
           cache: true
 
+      # frb falls back to cargo expand for bmp-bridge, and that compiles the cpal
+      # dependency tree down to alsa-sys, which needs the audio dev headers.
+      - name: Install system audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libasound2-dev libopus-dev
+
       # The machine this repo is worked on has no Rust toolchain and a Flutter older
       # than the packages require, so the bindings can only be regenerated here.
       - name: Install flutter_rust_bridge_codegen 2.13.0
         run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
+
+      # Installed up front so frb does not have to auto-install it mid-generate.
+      - name: Install cargo-expand
+        run: cargo install cargo-expand --locked
 
       - name: flutter pub get (bmp_bridge)
         working-directory: packages/bmp_bridge
