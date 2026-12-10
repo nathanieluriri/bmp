@@ -1,0 +1,82 @@
+name: codegen
+
+on:
+  push:
+    branches: [work/overhaul]
+  workflow_dispatch:
+
+concurrency:
+  group: codegen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  codegen:
+    name: flutter_rust_bridge_codegen generate + content hash check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.2
+          cache: true
+
+      # The machine this repo is worked on has no Rust toolchain and a Flutter older
+      # than the packages require, so the bindings can only be regenerated here.
+      - name: Install flutter_rust_bridge_codegen 2.13.0
+        run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
+
+      - name: flutter pub get (bmp_bridge)
+        working-directory: packages/bmp_bridge
+        run: flutter pub get
+
+      # flutter_rust_bridge.yaml in this directory already points at crate::api in
+      # ../../rust/bmp-bridge and writes lib/src/rust, so no arguments are needed.
+      - name: flutter_rust_bridge_codegen generate
+        working-directory: packages/bmp_bridge
+        run: flutter_rust_bridge_codegen generate
+
+      # An empty diff is the expected result while api.rs is untouched; anything else
+      # has to be committed, so put exactly what changed in the run log.
+      - name: Show what codegen changed
+        run: |
+          set -euo pipefail
+          git status --porcelain
+          git diff --stat
+
+      # flutter_rust_bridge refuses to load a mismatched pair at runtime, so the two
+      # sides have to agree. The Rust constant is spelled
+      # FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH, so match on CONTENT_HASH and keep
+      # only the number that follows the last "= " or "> ".
+      - name: Compare the generated content hashes
+        run: |
+          set -euo pipefail
+          RUST_FILE=rust/bmp-bridge/src/frb_generated.rs
+          DART_FILE=packages/bmp_bridge/lib/src/rust/frb_generated.dart
+          test -f "$RUST_FILE"
+          test -f "$DART_FILE"
+          RUST_HASH=$(grep -oE 'CONTENT_HASH: i32 = -?[0-9]+' "$RUST_FILE" | head -n1 | sed -E 's/^.*[=>] //' || true)
+          DART_HASH=$(grep -oE 'rustContentHash => -?[0-9]+' "$DART_FILE" | head -n1 | sed -E 's/^.*[=>] //' || true)
+          echo "${RUST_FILE}: ${RUST_HASH:-<not found>}"
+          echo "${DART_FILE}: ${DART_HASH:-<not found>}"
+          if [ -z "${RUST_HASH}" ] || [ -z "${DART_HASH}" ]; then
+            echo "::error::no content hash could be read from the generated files"
+            exit 1
+          fi
+          if [ "${RUST_HASH}" != "${DART_HASH}" ]; then
+            echo "::error::the generated pair disagrees on the content hash (${RUST_HASH} vs ${DART_HASH}), and flutter_rust_bridge refuses to load a mismatched pair at runtime"
+            exit 1
+          fi
+          echo "content hashes agree: ${RUST_HASH}"
+
+      - name: Upload the generated bindings
+        uses: actions/upload-artifact@v7
+        with:
+          name: frb-generated
+          path: |
+            rust/bmp-bridge/src/frb_generated.rs
+            packages/bmp_bridge/lib/src/rust/
+          if-no-files-found: error
