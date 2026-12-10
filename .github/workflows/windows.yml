@@ -18,6 +18,28 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # audiopus_sys 0.2.2 builds its bundled Opus with CMake, and that Opus
+      # CMakeLists declares cmake_minimum_required below 3.5, which the runner's
+      # CMake 4 refuses ("Compatibility with CMake < 3.5 has been removed").
+      # Building libopus here and handing it to the crate keeps the link working.
+      - name: Build libopus for MSVC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo fetch --locked
+          $src = (Get-ChildItem "$env:USERPROFILE\.cargo\registry\src\*\audiopus_sys-*\opus" -Directory | Select-Object -First 1).FullName
+          if (-not $src) { throw 'audiopus_sys sources were not found in the cargo registry' }
+          Write-Output "libopus source: $src"
+          cmake -S $src -B C:\opus-build `
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DCMAKE_INSTALL_PREFIX=C:\opus-install
+          cmake --build C:\opus-build --target install --config Release
+          if (-not (Test-Path 'C:\opus-install\lib\opus.lib')) { throw 'opus.lib was not installed' }
+          Add-Content -Path $env:GITHUB_ENV -Value 'OPUS_STATIC=1'
+          # audiopus_sys appends /lib to this itself, so this is the prefix.
+          Add-Content -Path $env:GITHUB_ENV -Value 'LIBOPUS_LIB_DIR=C:\opus-install'
+
       - name: cargo build --release -p bmp-cli
         run: cargo build --release -p bmp-cli --locked
 
@@ -42,6 +64,25 @@ jobs:
           flutter-version: 3.50.2
           cache: true
 
+      # Same libopus problem as the CLI job; the Rust block in windows/CMakeLists.txt
+      # runs cargo from inside CMake, so these variables have to be in the step env.
+      - name: Build libopus for MSVC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo fetch --locked
+          $src = (Get-ChildItem "$env:USERPROFILE\.cargo\registry\src\*\audiopus_sys-*\opus" -Directory | Select-Object -First 1).FullName
+          if (-not $src) { throw 'audiopus_sys sources were not found in the cargo registry' }
+          Write-Output "libopus source: $src"
+          cmake -S $src -B C:\opus-build `
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
+            -DBUILD_SHARED_LIBS=OFF `
+            -DCMAKE_INSTALL_PREFIX=C:\opus-install
+          cmake --build C:\opus-build --target install --config Release
+          if (-not (Test-Path 'C:\opus-install\lib\opus.lib')) { throw 'opus.lib was not installed' }
+          Add-Content -Path $env:GITHUB_ENV -Value 'OPUS_STATIC=1'
+          Add-Content -Path $env:GITHUB_ENV -Value 'LIBOPUS_LIB_DIR=C:\opus-install'
+
       - name: flutter build windows --release
         working-directory: apps/desktop
         run: |
@@ -56,7 +97,7 @@ jobs:
             throw "bmp_desktop.exe was not produced"
           }
           if (-not (Test-Path "$dir/bmp_bridge.dll")) {
-            throw "bmp_bridge.dll was NOT copied next to bmp_desktop.exe - the POST_BUILD copy in windows/CMakeLists.txt failed"
+            throw "bmp_bridge.dll was NOT copied next to bmp_desktop.exe"
           }
           Get-ChildItem $dir | Select-Object Name, Length | Format-Table -AutoSize
 
