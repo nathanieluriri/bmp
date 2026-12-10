@@ -1367,7 +1367,7 @@ impl Hub {
                 .filter_map(|s| {
                     let ep = self.sink.endpoint(s.source_id);
                     let addr = s.key.addr;
-                    s.heartbeat(ep.as_ref(), self.cfg.drop_after)
+                    s.heartbeat(ep.as_deref(), self.cfg.drop_after)
                         .map(|p| (addr, p))
                 })
                 .collect();
