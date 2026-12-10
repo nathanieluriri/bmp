@@ -2,14 +2,19 @@
 //! the link drifts away from the hub's, and nothing on either side notices.
 //!
 //! Every test here is written against the public API as it stands, so the failures
-//! are behavioural rather than a missing symbol. Each one describes what the user
-//! would have to be able to rely on: the phone may only claim what the hub has
-//! confirmed, and a pairing that is merely waiting must survive the time it takes
-//! a person to press a button.
+//! are behavioural rather than a missing symbol. The two exceptions are deliberate and
+//! named at the test: item 7's one UI state word and item 9's one health value are new
+//! API, and their absence is the defect.
+//!
+//! Each one describes what the user would have to be able to rely on: the phone may
+//! only claim what the hub has confirmed, and a pairing that is merely waiting must
+//! survive the time it takes a person to press a button.
 
 use bmp_audio_engine::{AudioEngine, EngineConfig, FileSink};
-use bmp_common::{decode_header, DeviceId, EndReason, Identity, MsgKind, PcmFormat};
-use bmp_networking::{EngineSink, Hub, HubConfig, Sender, SenderConfig, SenderState, UdpLink};
+use bmp_common::{decode_header, DeviceId, EndReason, Health, Identity, MsgKind, PcmFormat};
+use bmp_networking::{
+    EngineSink, Hub, HubConfig, Sender, SenderConfig, SenderState, UiState, UdpLink,
+};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,6 +122,7 @@ struct Relay {
     addr: SocketAddr,
     drop_ready: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
+    mute_up: Arc<AtomicBool>,
     saw: Arc<Mutex<Vec<Option<MsgKind>>>>,
 }
 
@@ -129,6 +135,13 @@ impl Relay {
     /// phone keeps transmitting, but the PC might as well not exist.
     fn set_mute(&self, on: bool) {
         self.mute.store(on, Ordering::Relaxed);
+    }
+
+    /// Stop delivering what the phone sends, while the PC goes on answering. The
+    /// uplink is dead and the control link is not: the case a screen must never call
+    /// streaming, because no audio anyone will hear is moving.
+    fn set_mute_up(&self, on: bool) {
+        self.mute_up.store(on, Ordering::Relaxed);
     }
 
     /// How many datagrams the hub sent actually reached the phone.
@@ -147,13 +160,15 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
     let addr = sock.local_addr().expect("relay addr");
     let drop_ready = Arc::new(AtomicBool::new(drop_ready));
     let mute = Arc::new(AtomicBool::new(false));
+    let mute_up = Arc::new(AtomicBool::new(false));
     let saw: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
     let phone: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
 
-    let (s, d, m, v, p) = (
+    let (s, d, m, mu, v, p) = (
         Arc::clone(&sock),
         Arc::clone(&drop_ready),
         Arc::clone(&mute),
+        Arc::clone(&mute_up),
         Arc::clone(&saw),
         Arc::clone(&phone),
     );
@@ -179,6 +194,9 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
                 }
             } else {
                 *p.lock().unwrap() = Some(from);
+                if mu.load(Ordering::Relaxed) {
+                    continue;
+                }
                 let _ = s.send_to(bytes, hub_addr).await;
             }
         }
@@ -188,6 +206,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
         addr,
         drop_ready,
         mute,
+        mute_up,
         saw,
     }
 }
@@ -247,6 +266,11 @@ async fn a_phone_waiting_for_approval_keeps_its_slot_and_survives_a_late_allow()
     assert_eq!(state, SenderState::AwaitingHub);
     let sas = s.sas();
     assert_eq!(sas.len(), 6);
+    assert_eq!(s.ui_state(), UiState::WaitingForApproval);
+    assert!(
+        s.ui_state().shows_pairing_code(),
+        "a pairing waiting on a human is the only moment the code is the whole screen"
+    );
 
     // The user takes their time. This is what the sender loop does meanwhile.
     let waited = Instant::now();
@@ -345,6 +369,19 @@ async fn a_refused_pairing_stops_saying_waiting_for_approval() {
         "a refusal has to be shown as a refusal: {:?}",
         s.state()
     );
+    // Item 7: the refusal is one word with a reason attached, not a state the screen
+    // has to guess a sentence for.
+    match s.ui_state() {
+        UiState::Refused(r) => assert!(
+            !r.as_str().is_empty(),
+            "a refusal nobody can explain is a dead end: {r:?}"
+        ),
+        other => panic!("a refused pairing must reach the screen as a refusal: {other:?}"),
+    }
+    assert!(
+        !s.ui_state().shows_pairing_code(),
+        "the PC said no, and the pairing code is still on the screen"
+    );
     assert!(s.send_pcm(&tone(10, 440.0)).await.is_err());
 
     stop.store(true, Ordering::Relaxed);
@@ -404,6 +441,71 @@ async fn a_streaming_phone_knows_the_hub_is_answering_it() {
         s.stats().echo_age_us > 0,
         "the echoed timestamp is what the phone measures its own staleness with"
     );
+    assert_eq!(
+        s.ui_state(),
+        UiState::Streaming,
+        "a hub that confirms fresh audio is the one case streaming may be claimed: {:?}",
+        s.ui_state()
+    );
+    assert!(
+        !s.ui_state().shows_pairing_code(),
+        "the stream is up, so the code must be off the screen"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 7, the case a phone cannot see from inside: the PC keeps answering, so the
+/// session looks perfect from here, and not one packet of audio is getting there.
+/// "Streaming" is a claim about sound, and there is none, so the word has to be the
+/// quiet one. This needs the hub's own freshness bar to be the stale bar rather than
+/// the slot timeout, or the phone learns about a dead uplink only when it is kicked.
+#[tokio::test]
+async fn a_phone_the_hub_cannot_hear_stops_claiming_it_is_streaming() {
+    let (hub, stop) = spawn("deaf", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(500)).await;
+    s.connect(&Identity::from_label("phone-deaf"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 300).await;
+    s.pump(Duration::from_millis(800)).await;
+    assert_eq!(
+        s.ui_state(),
+        UiState::Streaming,
+        "the setup needs a stream the hub can hear: {:?}",
+        s.hub_status()
+    );
+
+    // The uplink dies while the control link does not.
+    wire.set_mute_up(true);
+    let until = Instant::now() + Duration::from_millis(2_400);
+    while Instant::now() < until {
+        stream(&mut s, 100).await;
+        s.pump(Duration::from_millis(100)).await;
+    }
+
+    let st = s.hub_status().expect("the PC is still speaking");
+    assert!(
+        st.approved() && !st.audio_recent(),
+        "the fresh-audio flag must fall at the stale bar, not at the slot timeout: {st:?}"
+    );
+    assert_eq!(
+        s.ui_state(),
+        UiState::ConnectedQuiet,
+        "the phone claims audio is playing while the hub says none has arrived"
+    );
+    assert_ne!(
+        s.health(),
+        Health::Great,
+        "a link carrying nothing grades as the best word: {:?}",
+        s.health()
+    );
+    assert!(
+        s.is_live(),
+        "a dead uplink is not a dead session, so the phone must not go looking again: {:?}",
+        s.state()
+    );
 
     stop.store(true, Ordering::Relaxed);
 }
@@ -432,6 +534,12 @@ async fn a_phone_that_stops_hearing_the_hub_says_so_and_finds_it_again() {
         "after 3 s with no answer at all the phone still says it is streaming: {:?}",
         s.state()
     );
+    assert_eq!(
+        s.health(),
+        Health::Offline,
+        "the PC cannot be seen at all and the link is still graded as a link: {:?}",
+        s.health()
+    );
 
     // The network comes back. Recovery is the sender's job, not a second pairing.
     wire.set_mute(false);
@@ -455,6 +563,11 @@ async fn a_phone_that_stops_hearing_the_hub_says_so_and_finds_it_again() {
     assert!(
         heard > 0,
         "the phone says it recovered, but the PC never got the audio"
+    );
+    assert_ne!(
+        s.health(),
+        Health::Offline,
+        "the PC is audible again and the word still says offline"
     );
 
     stop.store(true, Ordering::Relaxed);
@@ -483,6 +596,11 @@ async fn a_phone_reports_that_the_pc_closed() {
         s.state()
     );
     assert_eq!(s.stats().end_reason, EndReason::HubStopping);
+    assert_eq!(
+        s.ui_state(),
+        UiState::Ended(EndReason::HubStopping),
+        "closing BMP has to read differently from being refused at the door"
+    );
 }
 
 /// The Done-when bar itself: within three seconds of the PC changing its mind, the
