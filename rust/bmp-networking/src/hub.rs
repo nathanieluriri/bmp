@@ -15,11 +15,11 @@ use crate::pairing::{check_confirm, hub_establish, ready_packet, reject_packet, 
 use crate::transport::{PeerKey, UdpLink};
 use bmp_audio_engine::{AudioEngine, SourceEndpoint};
 use bmp_common::{
-    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Header, Hello,
-    Identity, MsgKind, PeerRecord, PeerStore, Reader, RejectReason, ReplayGuard, SendSeq, Session,
-    Stats, Status, Writer, CAP_STATUS, DEFAULT_PORT, FRAMES_PER_PACKET, HEALTH_DEGRADED,
-    HEALTH_GOOD, HEALTH_STARVING, HEALTH_UNKNOWN, SOURCE_STALE_MS, STANDARD_CHANNELS,
-    STATUS_APPROVED, STATUS_AUDIO_RECENT, STATUS_MUTED, STATUS_PAUSED, STATUS_PENDING,
+    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Health,
+    HealthTracker, Header, Hello, Identity, LinkSample, MsgKind, PeerRecord, PeerStore, Reader,
+    RejectReason, ReplayGuard, SendSeq, Session, Stats, Status, Writer, CAP_STATUS, DEFAULT_PORT,
+    FRAMES_PER_PACKET, SOURCE_STALE_MS, STANDARD_CHANNELS, STATUS_APPROVED, STATUS_AUDIO_RECENT,
+    STATUS_MUTED, STATUS_PAUSED, STATUS_PENDING,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -246,6 +246,12 @@ struct Slot {
     rev: u32,
     /// The flags `rev` counted for, so a repeat costs nothing and news moves the number.
     flags_sent: u16,
+    /// Our own graded view of this uplink, with the hysteresis the phone's screen shares.
+    /// A fresh key has no history, so this starts with the slot rather than at a restart.
+    health: HealthTracker,
+    /// The grade `rev` last counted for, because a word a phone must not miss is news
+    /// exactly as much as a flag is.
+    health_sent: Health,
     /// When audio last decoded here, and the sender timestamp on that packet. The timestamp
     /// is echoed back so the sender can measure how stale our view of its audio is using
     /// its own clock, which is the only clock both sides of that number agree on.
@@ -267,11 +273,7 @@ impl Slot {
     /// Every field is the hub's own observation rather than the phone's report, because
     /// the whole point is that the two can disagree and each screen has to show what its
     /// own side knows.
-    fn heartbeat(
-        &mut self,
-        ep: Option<&SourceEndpoint>,
-        drop_after: Duration,
-    ) -> Option<Vec<u8>> {
+    fn heartbeat(&mut self, ep: Option<&SourceEndpoint>) -> Option<Vec<u8>> {
         let audio_age_ms = match self.last_audio {
             Some(t) => (t.elapsed().as_millis() as u64).min(u64::from(u32::MAX)) as u32,
             None => u32::MAX,
@@ -289,9 +291,13 @@ impl Slot {
                 flags |= STATUS_PAUSED;
             }
         }
+        // "Recently" has to mean the phone can still be heard, not that its slot still
+        // exists. The slot survives to `drop_after` so a dropout can be ridden out, but a
+        // stream silent past the stale bar is not playing, and a phone that kept saying
+        // otherwise would be describing sound nobody is hearing.
         if self
             .last_audio
-            .map(|t| t.elapsed() < drop_after)
+            .map(|t| t.elapsed() < Duration::from_millis(SOURCE_STALE_MS))
             .unwrap_or(false)
         {
             flags |= STATUS_AUDIO_RECENT;
@@ -308,18 +314,19 @@ impl Slot {
         } else {
             0
         };
-        let health = if !self.accepted {
-            HEALTH_UNKNOWN
-        } else if audio_age_ms <= 750 {
-            HEALTH_GOOD
-        } else if audio_age_ms <= 3_000 {
-            HEALTH_DEGRADED
-        } else {
-            HEALTH_STARVING
-        };
-        if flags != self.flags_sent {
+        let health = self.health.update(&LinkSample {
+            loss_bp,
+            audio_age_ms,
+            // A round trip is not measurable yet: the echo this hub sends back is one-way
+            // age plus its own repeat interval, so claiming a bar from it would be a
+            // number nobody measured. Phase D makes it real.
+            rtt_ms: None,
+            peer_speaking: self.last_rx.elapsed() < Duration::from_millis(SOURCE_STALE_MS),
+        });
+        if flags != self.flags_sent || health != self.health_sent {
             self.rev += 1;
             self.flags_sent = flags;
+            self.health_sent = health;
         }
         let st = Status {
             rev: self.rev,
@@ -330,7 +337,7 @@ impl Slot {
                 .map(|e| e.handle.depth_ms().min(u64::from(u16::MAX)) as u16)
                 .unwrap_or(0),
             echo_us: self.last_audio_ts.unwrap_or(0),
-            health,
+            health: health.to_wire(),
         };
         let mut w = Writer::new();
         st.write(&mut w);
@@ -1216,6 +1223,8 @@ impl Hub {
             caps,
             rev: 0,
             flags_sent: 0,
+            health: HealthTracker::default(),
+            health_sent: Health::Weak,
             last_audio: None,
             last_audio_ts: None,
             last_status: None,
@@ -1369,8 +1378,7 @@ impl Hub {
                 .filter_map(|s| {
                     let ep = self.sink.endpoint(s.source_id);
                     let addr = s.key.addr;
-                    s.heartbeat(ep.as_deref(), self.cfg.drop_after)
-                        .map(|p| (addr, p))
+                    s.heartbeat(ep.as_deref()).map(|p| (addr, p))
                 })
                 .collect();
             let out: Vec<(u32, [u8; 8], Option<Vec<u8>>, PeerKey)> = inner

@@ -37,7 +37,7 @@ pub use discovery::{
 pub use bmp_common::HubInfo;
 pub use hub::{EngineSink, Hub, HubConfig, HubPeer, HubStats, SourceSink};
 pub use pairing::{HubEstablished, Negotiated};
-pub use sender::{into_blocks, Sender, SenderConfig, SenderState, SenderStats};
+pub use sender::{into_blocks, Sender, SenderConfig, SenderState, SenderStats, UiState};
 pub use transport::{PeerKey, UdpLink};
 
 /// The capabilities this build advertises. PCM S16, encryption and namespaced

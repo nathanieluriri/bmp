@@ -15,10 +15,10 @@ use crate::codec::{self, BlockCodec};
 use crate::pairing::{read_reject, seal_control, source_finish, source_hello};
 use crate::transport::UdpLink;
 use bmp_common::{
-    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Hello, Identity,
-    MsgKind, PeerRecord, Reader, Ready, RejectReason, ReplayGuard, SendSeq, Session, Stats, Status,
-    Writer, CAP_SEQ_NAMESPACE, CAP_STATUS, FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS,
-    STANDARD_SAMPLE_RATE,
+    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Health,
+    HealthTracker, Hello, Identity, LinkSample, MsgKind, PeerRecord, Reader, Ready, RejectReason,
+    ReplayGuard, SendSeq, Session, Stats, Status, Writer, CAP_SEQ_NAMESPACE, CAP_STATUS,
+    FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS, STANDARD_SAMPLE_RATE,
 };
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -40,6 +40,11 @@ const HUB_SILENT: Duration = Duration::from_secs(2);
 
 /// Read slice inside a wait, so the timers above fire while datagrams are slow.
 const BEAT: Duration = Duration::from_millis(100);
+
+/// How often a phone re-grades a link from what it can see, when the peer has said nothing
+/// new. Matching the hub's own repeat interval means a grade moves on the PC's news rather
+/// than on however fast a UI happened to poll.
+const GRADE_EVERY: Duration = Duration::from_millis(500);
 
 /// What the phone learned from one datagram it read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +116,59 @@ impl SenderState {
             SenderState::Rejected(_) => "rejected",
             SenderState::Lost => "lost",
         }
+    }
+}
+
+/// Phase B item 7: the one word a phone screen prints about this session.
+///
+/// [`SenderState`] is what the sender is doing; this is what a person is told, and the two
+/// part company exactly where the phone's own claim is not something the PC confirms. That
+/// gap is the bug this exists to close: a phone showed "Streaming" while the hub had no
+/// audio from it at all.
+///
+/// "searching" is deliberately absent. Searching is discovery asking whether a PC exists;
+/// a sender already has one and has nothing to say about the rest of the network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiState {
+    /// Nothing attempted yet.
+    Idle,
+    /// Hello sent, waiting for the hub to answer at all.
+    Connecting,
+    /// Keys derived: the number on this screen has to match the number on the PC.
+    ComparingCode,
+    /// Proven, waiting on a person or the hub's policy.
+    WaitingForApproval,
+    /// Paired and answered, but nothing confirms this phone's audio is being played.
+    ConnectedQuiet,
+    /// The PC says it is hearing this phone right now.
+    Streaming,
+    /// The session may still exist; the PC cannot be seen.
+    Reconnecting,
+    /// The PC said no, and why.
+    Refused(RejectReason),
+    /// The PC ended a session that was running, and why.
+    Ended(EndReason),
+}
+
+impl UiState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            UiState::Idle => "idle",
+            UiState::Connecting => "connecting",
+            UiState::ComparingCode => "comparing code",
+            UiState::WaitingForApproval => "waiting for approval",
+            UiState::ConnectedQuiet => "connected",
+            UiState::Streaming => "streaming",
+            UiState::Reconnecting => "reconnecting",
+            UiState::Refused(_) => "refused",
+            UiState::Ended(_) => "ended",
+        }
+    }
+
+    /// Item 7: the pairing code is on screen only while it is the thing a person has to act
+    /// on. Once the answer is in, a code still printed is a lie about what is happening.
+    pub fn shows_pairing_code(&self) -> bool {
+        matches!(self, UiState::ComparingCode | UiState::WaitingForApproval)
     }
 }
 
@@ -202,6 +260,12 @@ pub struct Sender {
     last_rx: Option<Instant>,
     /// The hub's latest heartbeat, for the screens to show what the PC sees.
     status: Option<Status>,
+    /// Our own graded view of this link. The word a screen prints, capped by what the PC
+    /// reports about the same stream.
+    health: HealthTracker,
+    /// When the grade last moved, so polling faster than the peer speaks cannot make the word
+    /// flicker.
+    last_grade: Option<Instant>,
 }
 
 impl Sender {
@@ -221,6 +285,8 @@ impl Sender {
             last_ping: Instant::now(),
             last_rx: None,
             status: None,
+            health: HealthTracker::default(),
+            last_grade: None,
         }
     }
 
@@ -279,6 +345,65 @@ impl Sender {
         self.status
     }
 
+    /// The one word this screen may print about the link.
+    ///
+    /// It is our own grade capped by the PC's grade for the same stream, because the PC is
+    /// the end holding the audio: a phone cannot out-claim it. Two different failures can
+    /// both land on `Offline` (I cannot see the PC, or the PC cannot hear me), and
+    /// [`Sender::ui_state`] is what tells them apart.
+    pub fn health(&self) -> Health {
+        match self.status.and_then(|s| s.grade()) {
+            Some(theirs) => self.health.value().min(theirs),
+            None => self.health.value(),
+        }
+    }
+
+    /// What the phone's UI shows. See [`UiState`] for why this is not [`SenderState`].
+    pub fn ui_state(&self) -> UiState {
+        match &self.stats.state {
+            SenderState::Idle => UiState::Idle,
+            SenderState::Connecting => UiState::Connecting,
+            SenderState::VerifyingSas { .. } => UiState::ComparingCode,
+            SenderState::AwaitingHub => UiState::WaitingForApproval,
+            // Streaming is a claim about sound, so it needs the PC's confirmation rather
+            // than a `Ready` that only promised a slot. A hub that never promised
+            // heartbeats has said nothing about playing us, and "connected" is the honest
+            // under-claim.
+            SenderState::Live => match &self.status {
+                Some(st) if st.approved() && st.audio_recent() => UiState::Streaming,
+                _ => UiState::ConnectedQuiet,
+            },
+            SenderState::Reconnecting | SenderState::Lost => UiState::Reconnecting,
+            SenderState::Disconnected(r) => UiState::Ended(*r),
+            SenderState::Rejected(r) => UiState::Refused(*r),
+        }
+    }
+
+    /// Move the link grade one reading on.
+    ///
+    /// A heartbeat is always worth reading, since it is the peer's own statement and its
+    /// repeat interval already paces these samples. A reading taken from silence waits for
+    /// [`GRADE_EVERY`], because time passing is not new information about the link.
+    fn grade_link(&mut self, from_peer: bool) {
+        if !from_peer && self.last_grade.map(|t| t.elapsed() < GRADE_EVERY).unwrap_or(false) {
+            return;
+        }
+        self.last_grade = Some(Instant::now());
+        // Numbers the PC reported, or the absence of them. Guessing a fresh stream before
+        // the first heartbeat is what put "great" on a link nobody had measured.
+        let seen = self.status;
+        let sample = LinkSample {
+            loss_bp: seen.map(|s| s.loss_bp).unwrap_or(u16::MAX),
+            audio_age_ms: seen.map(|s| s.audio_age_ms).unwrap_or(u32::MAX),
+            rtt_ms: None,
+            peer_speaking: self
+                .last_rx
+                .map(|t| t.elapsed() < HUB_SILENT)
+                .unwrap_or(false),
+        };
+        self.health.update(&sample);
+    }
+
     /// Pair, prove key possession, and wait for the hub's `Ready`.
     ///
     /// `stored` is this hub's record in the phone's own trust store: it is what
@@ -287,7 +412,7 @@ impl Sender {
     ///
     /// Approval is asynchronous: a hub that requires a button press will not answer
     /// inside `approval_timeout`, and that is reported as `AwaitingHub` rather than
-    /// an error — call [`Sender::wait_for_ready`] later.
+    /// an error; call [`Sender::wait_for_ready`] later.
     pub async fn connect(
         &mut self,
         identity: &Identity,
@@ -344,9 +469,12 @@ impl Sender {
         let sas = session.sas_display();
         self.stats.state = SenderState::VerifyingSas { sas };
         self.session = Some(session);
-        // A new key, so both the counters and the guard start again.
+        // A new key, so both the counters and the guard start again. So does the link word:
+        // the next session's numbers have no relation to the ones that produced this.
         self.send = SendSeq::for_source();
         self.guard = ReplayGuard::for_phone();
+        self.health.reset();
+        self.last_grade = None;
 
         // Prove key possession before the hub will accept any audio.
         let token = self.sealed(MsgKind::PairConfirm, self.confirm_body())?;
@@ -439,6 +567,7 @@ impl Sender {
             }
         }
         self.note_silence();
+        self.grade_link(false);
         self.stats.state.clone()
     }
 
@@ -497,6 +626,7 @@ impl Sender {
             }
             _ => {}
         }
+        self.grade_link(true);
     }
 
     /// Stop claiming a stream the hub has stopped confirming.
@@ -802,6 +932,8 @@ impl Sender {
         self.last_confirm = None;
         self.last_rx = None;
         self.status = None;
+        self.health.reset();
+        self.last_grade = None;
         self.stats.end_reason = EndReason::Unknown;
         self.stats.echo_age_us = 0;
         self.stats.loss_bp = 0;
@@ -1010,5 +1142,34 @@ mod tests {
         .collect();
         let unique: std::collections::HashSet<&str> = names.iter().copied().collect();
         assert_eq!(unique.len(), names.len(), "state names collide: {names:?}");
+    }
+
+    #[test]
+    fn ui_words_are_distinct_and_the_code_only_shows_while_it_must_be_checked() {
+        // Screens print these verbatim, so two cases sharing a word would collapse the
+        // distinction the enum exists to make.
+        let all = [
+            UiState::Idle,
+            UiState::Connecting,
+            UiState::ComparingCode,
+            UiState::WaitingForApproval,
+            UiState::ConnectedQuiet,
+            UiState::Streaming,
+            UiState::Reconnecting,
+            UiState::Refused(RejectReason::Busy),
+            UiState::Ended(EndReason::Kicked),
+        ];
+        let words: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+        let unique: std::collections::HashSet<&str> = words.iter().copied().collect();
+        assert_eq!(unique.len(), all.len(), "ui words collide: {words:?}");
+
+        assert!(UiState::ComparingCode.shows_pairing_code());
+        assert!(UiState::WaitingForApproval.shows_pairing_code());
+        assert!(!UiState::Streaming.shows_pairing_code());
+        assert!(!UiState::ConnectedQuiet.shows_pairing_code());
+        assert!(!UiState::Reconnecting.shows_pairing_code());
+        // A refusal is an answer: the code is no longer the thing to act on.
+        assert!(!UiState::Refused(RejectReason::Busy).shows_pairing_code());
+        assert!(!UiState::Ended(EndReason::Kicked).shows_pairing_code());
     }
 }

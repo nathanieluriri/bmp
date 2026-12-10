@@ -15,6 +15,7 @@
 
 use crate::constants::{MAGIC, PROTOCOL_VERSION};
 use crate::error::{BmpError, BmpResult};
+use crate::health::Health;
 use serde::{Deserialize, Serialize};
 
 pub const HEADER_LEN: usize = 34;
@@ -515,7 +516,8 @@ pub struct Status {
     /// so it bounds a round trip rather than being one: a true round trip needs an echo
     /// sent on arrival instead of on a timer.
     pub echo_us: u64,
-    /// `HEALTH_*`.
+    /// The hub's grade for this stream, as a [`Health`] wire byte. Both ends share the one
+    /// enum, so a phone never has to invent a second vocabulary for what the PC reported.
     pub health: u8,
 }
 
@@ -525,12 +527,6 @@ pub const STATUS_APPROVED: u16 = 1 << 1;
 pub const STATUS_MUTED: u16 = 1 << 2;
 pub const STATUS_PAUSED: u16 = 1 << 3;
 pub const STATUS_AUDIO_RECENT: u16 = 1 << 4;
-
-/// How much audio the hub has in hand from this source.
-pub const HEALTH_UNKNOWN: u8 = 0;
-pub const HEALTH_GOOD: u8 = 1;
-pub const HEALTH_DEGRADED: u8 = 2;
-pub const HEALTH_STARVING: u8 = 3;
 
 impl Status {
     pub fn write(&self, w: &mut Writer) {
@@ -569,6 +565,12 @@ impl Status {
     }
     pub fn audio_recent(&self) -> bool {
         self.flags & STATUS_AUDIO_RECENT != 0
+    }
+
+    /// The reported grade, if the byte means one. A byte from a build that meant something
+    /// else is not a grade, and guessing would put a word on a screen that nobody measured.
+    pub fn grade(&self) -> Option<Health> {
+        Health::from_wire(self.health)
     }
 }
 
@@ -884,7 +886,7 @@ mod tests {
             loss_bp: 120,
             depth_ms: 40,
             echo_us: 4_000_000,
-            health: HEALTH_GOOD,
+            health: Health::Good.to_wire(),
         };
         let mut w = Writer::new();
         s.write(&mut w);
@@ -904,7 +906,7 @@ mod tests {
         // able to leave a phone reporting a stream the hub is not playing.
         let none = Status::default();
         assert!(!none.approved() && !none.audio_recent());
-        assert_eq!(none.health, HEALTH_UNKNOWN);
+        assert_eq!(none.grade(), Some(Health::Offline));
     }
 
     #[test]
