@@ -25,6 +25,7 @@ export 'src/models.dart'
         formatBitrate,
         formatBytes,
         formatMs,
+        formatStreamingBitrate,
         hubHint,
         isLive,
         peerNeedsDecision,

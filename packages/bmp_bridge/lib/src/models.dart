@@ -86,6 +86,21 @@ String formatBitrate(int bytes, double seconds) {
   return '${kbps.toStringAsFixed(kbps < 10 ? 1 : 0)} kbit/s';
 }
 
+/// The engine's canonical rate. `frames_in` is always counted here regardless of
+/// the output device's rate, so it is the one clock that turns frames into
+/// streaming seconds.
+const int _canonicalSampleRate = 48000;
+
+/// `"137 kbit/s"` over the window a peer actually streamed, not hub uptime.
+///
+/// Dividing a peer's byte total by engine uptime under-reports the rate for any
+/// phone that joined after the hub launched — it spread the bytes over seconds
+/// it was silent. `framesIn` is that peer's own received audio frames at the
+/// canonical rate, so it is the honest denominator.
+String formatStreamingBitrate(int bytes, int framesIn) {
+  return formatBitrate(bytes, framesIn / _canonicalSampleRate);
+}
+
 /// `"42 KB"`, `"1.4 MB"`.
 String formatBytes(int bytes) {
   if (bytes < 1024) {

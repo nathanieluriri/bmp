@@ -11,6 +11,15 @@ void main() {
       expect(formatBitrate(100, 2), '0.4 kbit/s');
     });
 
+    test('peer bitrate uses streaming frames, not hub uptime', () {
+      // 96000 canonical frames = 2 s of audio; 34 KB over 2 s = 136 kbit/s.
+      expect(formatStreamingBitrate(34_000, 96_000), '136 kbit/s');
+      // No frames decoded yet: never divide by zero, even with bytes counted.
+      expect(formatStreamingBitrate(1_800, 0), '0 kbit/s');
+      // A late joiner reports its own rate, not the rate smeared over uptime.
+      expect(formatStreamingBitrate(60_000, 240_000), '96 kbit/s');
+    });
+
     test('byte and duration units stay short enough to fit a row', () {
       expect(formatBytes(512), '512 B');
       expect(formatBytes(43_000), '42 KB');

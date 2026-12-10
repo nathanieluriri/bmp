@@ -278,7 +278,6 @@ class _PeerCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final uptime = state?.engine.uptimeSeconds ?? 0;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -307,7 +306,7 @@ class _PeerCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '${peer.codec} · ${formatBitrate(peer.byteCount, uptime)} · '
+              '${peer.codec} · ${formatStreamingBitrate(peer.byteCount, peer.frameCount)} · '
               '${peer.meanLatencyMs.toStringAsFixed(0)} ms · '
               '${peer.bufferDepthMs} ms buffered · '
               'last packet ${formatMs(peer.lastSeenMs)} ago',
