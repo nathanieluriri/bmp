@@ -95,6 +95,23 @@ void main() {
     expect(find.textContaining('Waiting for a paired phone'), findsOneWidget);
   });
 
+  testWidgets('the LAN address is shown for the phone to dial', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 2200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final backend = FakeBmpBackend(hub: fakeHubState(running: true));
+    final hub = HubController(backend,
+        storePath: '/tmp/bmp-peers.json', pollInterval: quietPoll)
+      ..startPolling();
+    addTearDown(hub.dispose);
+    await tester.pumpWidget(MaterialApp(
+        home: HubPage(hub: hub, localIp: '192.168.0.157')));
+    await settle(tester);
+
+    // The usable LAN address (not the 0.0.0.0 bind address) is on screen.
+    expect(find.byKey(const Key('listen-address')), findsOneWidget);
+    expect(find.textContaining('192.168.0.157:48090'), findsWidgets);
+  });
+
   testWidgets('Stop calls stopHub', (tester) async {
     final h = await mountHub(tester, state: fakeHubState(running: true));
     await settle(tester);
@@ -117,6 +134,8 @@ void main() {
     expect(find.byKey(const Key('pending-$pendingId')), findsOneWidget);
     expect(find.textContaining('Confirm this code matches the phone'),
         findsOneWidget);
+    // The code itself is rendered large and selectable for reading across the room.
+    expect(find.byKey(const Key('sas-$pendingId')), findsOneWidget);
     expect(find.byKey(const Key('allow-$pendingId')), findsOneWidget);
     expect(find.byKey(const Key('deny-$pendingId')), findsOneWidget);
     // The instruction names the code the phone is showing.

@@ -481,6 +481,29 @@ fn peer_dto(p: &HubPeer, snap: Option<&SourceSnapshot>) -> PeerDto {
     }
 }
 
+/// Whether a usable output endpoint exists, cached.
+///
+/// `bmp_audio_engine::has_audio_backend()` enumerates every WASAPI endpoint and its
+/// supported configs — a slow COM round-trip. The synchronous `hub_state` poll runs on
+/// the Flutter UI thread every few hundred milliseconds, so calling it there stalled the
+/// window: general lag, and (because the UI thread could not process the activation
+/// message) the app being unrecoverable after it lost focus. The value only changes when
+/// hardware is plugged in or out, which the UI signals with an explicit re-scan
+/// ([`list_devices`]), so it is computed once and refreshed there instead.
+static HAS_BACKEND: OnceLock<AtomicBool> = OnceLock::new();
+
+fn has_backend_cached() -> bool {
+    HAS_BACKEND
+        .get_or_init(|| AtomicBool::new(has_audio_backend()))
+        .load(Ordering::Relaxed)
+}
+
+fn refresh_has_backend(present: bool) {
+    HAS_BACKEND
+        .get_or_init(|| AtomicBool::new(present))
+        .store(present, Ordering::Relaxed);
+}
+
 fn snapshot(hr: &HubRuntime) -> HubStateDto {
     let hub = &hr.hub;
     let stats: HubStats = hub.stats();
@@ -539,11 +562,10 @@ fn snapshot(hr: &HubRuntime) -> HubStateDto {
         rejected: stats.rejected,
         streaming: stats.streaming as u32,
         engine: engine_dto(&engine_stats),
-        devices: bmp_audio_engine::list_devices()
-            .iter()
-            .map(device_dto)
-            .collect(),
-        has_backend: has_audio_backend(),
+        // Not enumerated on the poll hot path — that blocked the UI thread. The dropdown
+        // is fed by the explicit `list_devices` re-scan, so this field is unused here.
+        devices: Vec::new(),
+        has_backend: has_backend_cached(),
         recording: hr.recording,
         record_path: hr
             .record
@@ -576,11 +598,9 @@ fn idle_hub_state() -> HubStateDto {
             running: false,
             ..Default::default()
         },
-        devices: bmp_audio_engine::list_devices()
-            .iter()
-            .map(device_dto)
-            .collect(),
-        has_backend: has_audio_backend(),
+        // See the note in `snapshot`: never enumerate devices from a synchronous poll.
+        devices: Vec::new(),
+        has_backend: has_backend_cached(),
         recording: false,
         record_path: String::new(),
         recorded_ms: 0,
@@ -759,7 +779,11 @@ pub fn hub_state() -> HubStateDto {
 /// Output endpoints, for the device dropdown. Selecting one restarts the hub.
 #[frb(sync)]
 pub fn list_devices() -> Vec<DeviceDto> {
-    bmp_audio_engine::list_devices().iter().map(device_dto).collect()
+    let devs = bmp_audio_engine::list_devices();
+    // This is the explicit re-scan (app startup and the "re-scan" button), so it is the
+    // correct place to refresh the cached endpoint flag that the hot-path poll reads.
+    refresh_has_backend(!devs.is_empty());
+    devs.iter().map(device_dto).collect()
 }
 
 /// The name the engine is actually rendering to.

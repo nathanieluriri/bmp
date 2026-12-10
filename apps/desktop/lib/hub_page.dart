@@ -12,10 +12,16 @@ import 'package:flutter/material.dart';
 /// control is a one-line call into the bridge, so what is on screen is always
 /// what the engine is doing rather than what the UI last assumed.
 class HubPage extends StatelessWidget {
-  const HubPage({super.key, required this.hub, this.startupError});
+  const HubPage({
+    super.key,
+    required this.hub,
+    this.startupError,
+    this.localIp = '',
+  });
 
   final HubController hub;
   final String? startupError;
+  final String localIp;
 
   @override
   Widget build(BuildContext context) {
@@ -51,7 +57,7 @@ class HubPage extends StatelessWidget {
                       tone: BannerTone.error,
                       text: 'native bridge: $startupError',
                     ),
-                  _ControlsCard(hub: hub, state: state),
+                  _ControlsCard(hub: hub, state: state, localIp: localIp),
                   const SizedBox(height: 12),
                   for (final p in hub.pending) _PendingCard(hub: hub, peer: p),
                   for (final peer in hub.peers)
@@ -83,10 +89,15 @@ class HubPage extends StatelessWidget {
 
 /// Start / stop, output endpoint, and the one instruction that matters now.
 class _ControlsCard extends StatelessWidget {
-  const _ControlsCard({required this.hub, required this.state});
+  const _ControlsCard({
+    required this.hub,
+    required this.state,
+    required this.localIp,
+  });
 
   final HubController hub;
   final HubStateDto? state;
+  final String localIp;
 
   @override
   Widget build(BuildContext context) {
@@ -102,7 +113,9 @@ class _ControlsCard extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    running ? 'Listening on ${state!.addr}' : 'Not running',
+                    running
+                        ? 'Listening on ${localIp.isEmpty ? state!.addr : '$localIp:${state!.port}'}'
+                        : 'Not running',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
@@ -122,6 +135,7 @@ class _ControlsCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
+            if (running) _AddressBanner(localIp: localIp, port: state!.port),
             Text(hub.hint, key: const Key('hint')),
             const SizedBox(height: 12),
             Row(
@@ -215,8 +229,19 @@ class _PendingCard extends StatelessWidget {
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 4),
-            Text('Confirm this code matches the phone: ${peer.sas}',
-                style: Theme.of(context).textTheme.headlineSmall),
+            Text('Confirm this code matches the phone:',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 2),
+            SelectableText(
+              peer.sas,
+              key: Key('sas-${peer.deviceId}'),
+              style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                    fontFamily: 'monospace',
+                    letterSpacing: 8,
+                    fontWeight: FontWeight.bold,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+            ),
             if (peer.platform.isNotEmpty)
               Text('platform: ${peer.platform}'),
             const SizedBox(height: 8),
@@ -404,6 +429,41 @@ class _StatsCard extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The address to type into the phone's "PC address" field, large and selectable
+/// so it can be read across the room or copied. Shown only while the hub listens.
+/// The hub binds 0.0.0.0, so this carries the machine's LAN IPv4 rather than the
+/// socket's own (unusable) address.
+class _AddressBanner extends StatelessWidget {
+  const _AddressBanner({required this.localIp, required this.port});
+
+  final String localIp;
+  final int port;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final addr = localIp.isEmpty ? "enter this PC's address" : '$localIp:$port';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('On the phone, connect to:', style: theme.textTheme.labelMedium),
+          const SizedBox(height: 2),
+          SelectableText(
+            addr,
+            key: const Key('listen-address'),
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontFamily: 'monospace',
+              color: theme.colorScheme.primary,
+            ),
+          ),
+        ],
       ),
     );
   }
