@@ -614,9 +614,22 @@ async fn hub_async(
     println!("  Ctrl+C stops it");
 
     // The interactive half: a phone shows up, the operator types `a 1`.
+    //
+    // A detached thread, deliberately *not* `tokio::task::spawn_blocking`:
+    // `control_loop` parks in `stdin.lines()` until it sees EOF, and the runtime waits
+    // for blocking tasks when it is dropped, so `hub --seconds N` printed its summary
+    // and then never exited when it had been started in a console window nobody had
+    // typed into. Measured side by side with `--seconds 3`: stdin held open, still
+    // running 9 s later; stdin at EOF, gone in 3 s. A `--seconds 4` hub from an earlier
+    // window was still holding its UDP port seven minutes later, which made every
+    // following hub fail with `os error 10048` and close its window. As a plain
+    // thread, main returning ends the process with the reader still parked.
+    //
+    // tests/hub_stops.rs covers it: redirecting stdin from a file gives immediate EOF,
+    // so the old code passed every scripted run and only the human case hung.
     if !allow_all {
         let h = hub.clone();
-        tokio::task::spawn_blocking(move || control_loop(&h));
+        std::thread::spawn(move || control_loop(&h));
     }
 
     let started = Instant::now();
