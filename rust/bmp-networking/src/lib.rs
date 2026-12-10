@@ -40,11 +40,13 @@ pub use pairing::{HubEstablished, Negotiated};
 pub use sender::{into_blocks, Sender, SenderConfig, SenderState, SenderStats};
 pub use transport::{PeerKey, UdpLink};
 
-/// The capabilities this build advertises. PCM S16 and encryption are always on;
-/// Opus is only advertised when it was actually compiled in, so a hub can see the
-/// difference between "cannot do Opus" and "chose not to".
+/// The capabilities this build advertises. PCM S16, encryption and namespaced
+/// sequence numbers are always on; Opus is only advertised when it was actually
+/// compiled in, so a hub can see the difference between "cannot do Opus" and
+/// "chose not to".
 pub const CAPABILITIES: u32 = bmp_common::CAP_PCM_S16
     | bmp_common::CAP_ENCRYPTION
+    | bmp_common::CAP_SEQ_NAMESPACE
     | if cfg!(feature = "opus") {
         bmp_common::CAP_OPUS
     } else {

@@ -31,8 +31,9 @@
 
 use crate::error::{BmpError, BmpResult};
 use crate::protocol::{
-    decode_header, encode_header, Header, Hello, MsgKind, Reader, Writer, FLAG_ENCRYPTED,
-    HEADER_LEN,
+    decode_header, encode_header, seq_class_matches, seq_counter, seq_namespace, Header, Hello,
+    MsgKind, Reader, Writer, FLAG_ENCRYPTED, HEADER_LEN, SEQ_CLASS_BIT, SEQ_COUNTER_MASK,
+    SEQ_DIR_BIT, SEQ_NAMESPACES,
 };
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::aead::generic_array::typenum::U12;
@@ -662,6 +663,206 @@ impl Session {
             None => true,
             Some(p) => seq > p,
         }
+    }
+}
+
+/// Per-namespace send counters.
+///
+/// One value per namespace, so a session can never seal two different plaintexts
+/// under one `(session_id, seq)` nonce. Counters are never reset while the
+/// session key lives: [`SendSeq::reset`] is only legal when the key is being
+/// destroyed.
+#[derive(Clone, Debug)]
+pub struct SendSeq {
+    /// `true` when this side is the hub, so its packets carry [`SEQ_DIR_BIT`].
+    is_hub: bool,
+    counters: [u64; SEQ_NAMESPACES],
+}
+
+impl SendSeq {
+    pub const fn for_hub() -> Self {
+        Self {
+            is_hub: true,
+            counters: [0; SEQ_NAMESPACES],
+        }
+    }
+
+    pub const fn for_source() -> Self {
+        Self {
+            is_hub: false,
+            counters: [0; SEQ_NAMESPACES],
+        }
+    }
+
+    fn slot(&self, control: bool) -> usize {
+        ((self.is_hub as usize) << 1) | (control as usize)
+    }
+
+    /// Consume and return the next sequence number in a namespace.
+    ///
+    /// Counters are 1-based so `0` (the value `Header::new` leaves behind) is
+    /// never a legitimate wire value: a forgotten assignment is visible rather
+    /// than silent.
+    pub fn next(&mut self, control: bool) -> u64 {
+        let ns = self.slot(control);
+        let n = self.counters[ns] + 1;
+        // 2^62 packets at 100 per second is about 1.5e9 years, so this is a
+        // guard against a bug, not a reachable state. Saturating instead of
+        // panicking would reuse a nonce, which is strictly worse.
+        assert!(
+            n <= SEQ_COUNTER_MASK,
+            "bmp: sequence counter for namespace {ns} is exhausted; refusing to reuse a nonce"
+        );
+        self.counters[ns] = n;
+        ((ns as u64) << 62) | n
+    }
+
+    pub fn next_audio(&mut self) -> u64 {
+        self.next(false)
+    }
+
+    pub fn next_control(&mut self) -> u64 {
+        self.next(true)
+    }
+
+    /// Forget every counter. Only legal when the session key is being destroyed,
+    /// because a reset would re-issue a nonce that key has already used.
+    pub fn reset(&mut self) {
+        self.counters = [0; SEQ_NAMESPACES];
+    }
+}
+
+/// How many packets back one namespace remembers. 64 is one machine word and is
+/// far wider than the reorder window the jitter buffer tolerates, so the guard
+/// never rejects something the buffer would have played.
+const REPLAY_WINDOW: u64 = 64;
+
+/// One namespace's sliding window: the highest counter accepted so far plus a
+/// bitmap of the 64 counters at or below it that have been seen.
+#[derive(Copy, Clone, Debug)]
+struct ReplayWindow {
+    highest: Option<u64>,
+    /// Bit `n` set means counter `highest - n` has been accepted.
+    seen: u64,
+}
+
+impl ReplayWindow {
+    const EMPTY: ReplayWindow = ReplayWindow {
+        highest: None,
+        seen: 0,
+    };
+
+    fn check(&mut self, counter: u64) -> ReplayVerdict {
+        match self.highest {
+            None => {
+                self.highest = Some(counter);
+                self.seen = 1;
+                ReplayVerdict::Accept { newest: true }
+            }
+            Some(h) if counter > h => {
+                let shift = counter - h;
+                // A shift of 64 or more is a panic in debug Rust, so the
+                // whole-window case is handled separately.
+                self.seen = if shift >= REPLAY_WINDOW {
+                    1
+                } else {
+                    (self.seen << shift) | 1
+                };
+                self.highest = Some(counter);
+                ReplayVerdict::Accept { newest: true }
+            }
+            Some(h) => {
+                let back = h - counter;
+                if back >= REPLAY_WINDOW {
+                    return ReplayVerdict::TooOld;
+                }
+                let bit = 1u64 << back;
+                if self.seen & bit != 0 {
+                    ReplayVerdict::Replay
+                } else {
+                    self.seen |= bit;
+                    ReplayVerdict::Accept { newest: false }
+                }
+            }
+        }
+    }
+}
+
+/// What [`ReplayGuard::check`] decided.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ReplayVerdict {
+    /// Fresh in its namespace. `newest` is true only when it advanced that
+    /// namespace's high-water mark, which is the only case allowed to move the
+    /// peer's address.
+    Accept { newest: bool },
+    /// Already seen in this namespace: a duplicate or a reordered straggler.
+    Replay,
+    /// The direction bit says the peer sent our own packets back at us.
+    Reflected,
+    /// The control bit disagrees with the message kind.
+    WrongClass,
+    /// Older than the window can remember.
+    TooOld,
+}
+
+impl ReplayVerdict {
+    pub fn is_accept(self) -> bool {
+        matches!(self, ReplayVerdict::Accept { .. })
+    }
+
+    pub fn is_newest(self) -> bool {
+        matches!(self, ReplayVerdict::Accept { newest: true })
+    }
+}
+
+/// Replay protection for one direction of one session.
+///
+/// Four windows, one per namespace. The direction bit is checked first, so a PC
+/// guard can never accept anything from the two namespaces the PC itself sends
+/// in: a reflected datagram is refused before it can touch a window.
+#[derive(Clone, Debug)]
+pub struct ReplayGuard {
+    /// `true` when this side is the phone, so every accepted packet must carry
+    /// [`SEQ_DIR_BIT`].
+    expect_dir: bool,
+    windows: [ReplayWindow; SEQ_NAMESPACES],
+}
+
+impl ReplayGuard {
+    /// The PC's guard: accepts phone to PC packets only (direction bit clear).
+    pub fn for_pc() -> Self {
+        Self {
+            expect_dir: false,
+            windows: [ReplayWindow::EMPTY; SEQ_NAMESPACES],
+        }
+    }
+
+    /// The phone's guard: accepts PC to phone packets only (direction bit set).
+    pub fn for_phone() -> Self {
+        Self {
+            expect_dir: true,
+            windows: [ReplayWindow::EMPTY; SEQ_NAMESPACES],
+        }
+    }
+
+    /// Forget every window. Only legal when the session key is being destroyed.
+    pub fn reset(&mut self) {
+        self.windows = [ReplayWindow::EMPTY; SEQ_NAMESPACES];
+    }
+
+    /// Judge one authenticated header.
+    ///
+    /// Call this only after `Session::open` has succeeded: an unauthenticated
+    /// datagram must never be able to move a window or the peer address.
+    pub fn check(&mut self, seq: u64, kind: MsgKind) -> ReplayVerdict {
+        let dir = (seq & SEQ_DIR_BIT) != 0;
+        if dir != self.expect_dir {
+            return ReplayVerdict::Reflected;
+        }
+        if !seq_class_matches(seq, kind) {
+            return ReplayVerdict::WrongClass;
+        }
+        self.windows[seq_namespace(seq)].check(seq_counter(seq))
     }
 }
 

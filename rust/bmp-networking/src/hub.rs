@@ -15,9 +15,9 @@ use crate::pairing::{check_confirm, hub_establish, ready_packet, reject_packet, 
 use crate::transport::{PeerKey, UdpLink};
 use bmp_audio_engine::{AudioEngine, SourceEndpoint};
 use bmp_common::{
-    decode_header, BmpError, BmpResult, CodecId, DeviceId, Header, Hello, Identity, MsgKind,
-    PeerRecord, PeerStore, Reader, RejectReason, Session, Stats, DEFAULT_PORT, FRAMES_PER_PACKET,
-    SOURCE_STALE_MS, STANDARD_CHANNELS,
+    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, Header, Hello, Identity,
+    MsgKind, PeerRecord, PeerStore, Reader, RejectReason, ReplayGuard, SendSeq, Session, Stats,
+    DEFAULT_PORT, FRAMES_PER_PACKET, SOURCE_STALE_MS, STANDARD_CHANNELS,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -204,6 +204,10 @@ struct Slot {
     identity_pub: [u8; 32],
     stream_id: u32,
     codec: CodecId,
+    /// Replay guard for everything this peer seals, and the hub's own send
+    /// counters. Both live exactly as long as this slot's session key.
+    guard: ReplayGuard,
+    send: SendSeq,
     token_ok: bool,
     accepted: bool,
     resumed: bool,
@@ -463,9 +467,10 @@ impl Hub {
         // Say goodbye so a phone shows "hub closed" instead of waiting to time out.
         // Everything happens inside one lock scope: `Session` is not cloneable (it
         // zeroises on drop), and `try_send` never awaits.
-        if let Ok(inner) = self.inner.lock() {
-            for s in inner.slots.iter() {
-                if let Ok(p) = seal_control(&s.session, MsgKind::Goodbye, s.stream_id, 1, b"") {
+        if let Ok(mut inner) = self.inner.lock() {
+            for s in inner.slots.iter_mut() {
+                let seq = s.send.next_control();
+                if let Ok(p) = seal_control(&s.session, MsgKind::Goodbye, s.stream_id, seq, b"") {
                     self.send(p, s.key.addr);
                 }
             }
@@ -555,6 +560,16 @@ impl Hub {
             // Encryption is not optional: a source that cannot seal anything must
             // not be able to inject audio.
             self.send(reject_packet(RejectReason::VersionMismatch, 0), from);
+            return;
+        }
+        if !crate::pairing::can_namespace(&est.hello) {
+            // A source that counts one flat sequence would reuse a nonce under this
+            // session key, so it must not be allowed to seal anything here.
+            self.send(reject_packet(RejectReason::UpdateRequired, 0), from);
+            log::warn!(
+                "bmp hub: {} does not namespace sequence numbers; refusing until it is updated",
+                est.hello.device_name
+            );
             return;
         }
         if est.key_changed {
@@ -652,6 +667,8 @@ impl Hub {
             identity_pub: hello.identity_pub,
             stream_id: rand::random::<u32>().max(1),
             codec: codec_id,
+            guard: ReplayGuard::for_pc(),
+            send: SendSeq::for_hub(),
             token_ok: false,
             // A trusted device that reconnects is not asked twice. A live reconnect (an
             // existing slot in this process) is accepted straight away; a device coming
@@ -755,15 +772,30 @@ impl Hub {
                 let Some(slot) = inner.slots.get_mut(at) else {
                     return;
                 };
-                slot.info.device_id
+                let dev = slot.info.device_id;
+                // The packet opened, so it is authentic; only now is it worth asking
+                // whether it is new.
+                let verdict = slot.guard.check(h.seq, kind);
+                if !verdict.is_accept() {
+                    log::debug!(
+                        "bmp hub: dropping a {verdict:?} packet (kind {kind:?}, seq {:#018x})",
+                        h.seq
+                    );
+                    return;
+                }
+                if verdict.is_newest() {
+                    // The peer may have moved (roaming, DHCP renewal): follow it, but
+                    // only on the newest packet in its namespace, so a replayed packet
+                    // cannot redirect a live stream.
+                    slot.key = PeerKey::new(from, dev);
+                }
+                slot.last_rx = Instant::now();
+                slot.packets += 1;
+                dev
             };
             let Some(slot) = inner.slots.get_mut(at) else {
                 return;
             };
-            // The peer may have moved (roaming, DHCP renewal): follow it.
-            slot.key = PeerKey::new(from, dev);
-            slot.last_rx = Instant::now();
-            slot.packets += 1;
             match kind {
                 MsgKind::PairConfirm => {
                     if check_confirm(&slot.session, &payload).unwrap_or(false) {
@@ -793,8 +825,9 @@ impl Hub {
                 MsgKind::Audio => {
                     slot.audio_packets += 1;
                     slot.bytes += payload.len() as u64;
-                    if slot.last_seq.map(|p| h.seq > p).unwrap_or(true) {
-                        slot.last_seq = Some(h.seq);
+                    let counter = seq_counter(h.seq);
+                    if slot.last_seq.map(|p| counter > p).unwrap_or(true) {
+                        slot.last_seq = Some(counter);
                     }
                     if h.stream != slot.stream_id || !slot.accepted {
                         // Unapproved or mis-routed: no audio reaches the speakers.
@@ -807,11 +840,11 @@ impl Hub {
                             pcm.truncate(got * STANDARD_CHANNELS as usize);
                             if let Some(ep) = self.sink.endpoint(slot.source_id) {
                                 ep.handle.set_streaming(true);
-                                ep.feed(h.seq, h.ts_us, &pcm);
+                                ep.feed(counter, h.ts_us, &pcm);
                             }
                         }
                         Err(e) => {
-                            log::debug!("bmp hub: decode failed for seq {}: {e}", h.seq);
+                            log::debug!("bmp hub: decode failed for seq {counter}: {e}");
                             slot.auth_failures += 1;
                         }
                     }
@@ -914,8 +947,9 @@ impl Hub {
                         s
                     })
                 };
-                if let Some(slot) = slot {
-                    let p = seal_control(&slot.session, MsgKind::Goodbye, slot.stream_id, 1, b"")
+                if let Some(mut slot) = slot {
+                    let seq = slot.send.next_control();
+                    let p = seal_control(&slot.session, MsgKind::Goodbye, slot.stream_id, seq, b"")
                         .unwrap_or_default();
                     self.send(p, slot.key.addr);
                     self.sink.detach(slot.source_id);
@@ -968,19 +1002,20 @@ impl Hub {
 
     fn send_ready_to(&self, dev: &[u8; 8]) {
         let (packet, addr) = {
-            let Ok(inner) = self.inner.lock() else {
+            let Ok(mut inner) = self.inner.lock() else {
                 return;
             };
-            let Some(slot) = inner.slots.iter().find(|s| &s.info.device_id == dev) else {
+            let Some(slot) = inner.slots.iter_mut().find(|s| &s.info.device_id == dev) else {
                 return;
             };
+            let seq = slot.send.next_control();
             let p = match ready_packet(
                 &slot.session,
                 slot.stream_id,
                 slot.codec,
                 self.cfg.buffer_ms,
                 self.cfg.max_bitrate,
-                1,
+                seq,
             ) {
                 Ok(p) => p,
                 Err(e) => {

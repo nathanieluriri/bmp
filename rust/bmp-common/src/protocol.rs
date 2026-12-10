@@ -89,6 +89,46 @@ pub const FLAG_MARKER: u16 = 1 << 5;
 pub const FLAG_STREAM_END: u16 = 1 << 6;
 pub const FLAG_CODEC_MASK: u16 = 0x0F;
 
+/// Bit 63 of the header sequence number. Set means the datagram travelled from
+/// the PC (hub) to the phone (source); clear means phone to PC.
+///
+/// The sequence number is the AES-GCM nonce, so a session must never seal two
+/// different plaintexts under one value. Namespacing the counter is what makes
+/// that impossible by construction instead of by discipline: the phone's audio
+/// counter, the phone's control counter, the hub's audio counter and the hub's
+/// control counter are four independent numbers and can never collide.
+pub const SEQ_DIR_BIT: u64 = 1 << 63;
+
+/// Bit 62 of the header sequence number. Set means the datagram is a control
+/// message, i.e. anything that is not [`MsgKind::Audio`].
+pub const SEQ_CLASS_BIT: u64 = 1 << 62;
+
+/// The counter proper: the low 62 bits of the sequence number.
+pub const SEQ_COUNTER_MASK: u64 = (1u64 << 62) - 1;
+
+/// `{phone,pc} x {audio,control}`.
+pub const SEQ_NAMESPACES: usize = 4;
+
+/// Which of the four namespaces a sequence number belongs to.
+///
+/// `0` phone to PC audio, `1` phone to PC control, `2` PC to phone audio,
+/// `3` PC to phone control.
+pub fn seq_namespace(seq: u64) -> usize {
+    ((((seq & SEQ_DIR_BIT) != 0) as usize) << 1) | (((seq & SEQ_CLASS_BIT) != 0) as usize)
+}
+
+/// The per-namespace counter inside a sequence number, with both namespace bits
+/// stripped. This is what a reorder buffer must order on.
+pub fn seq_counter(seq: u64) -> u64 {
+    seq & SEQ_COUNTER_MASK
+}
+
+/// Does the control bit agree with the message kind? A header whose class bit
+/// lies about its own kind is a bug or a forgery.
+pub fn seq_class_matches(seq: u64, kind: MsgKind) -> bool {
+    ((seq & SEQ_CLASS_BIT) != 0) == kind.is_control()
+}
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Header {
     pub kind: u8,
@@ -324,6 +364,12 @@ pub const CAP_OPUS: u32 = 1 << 0;
 pub const CAP_PCM_S16: u32 = 1 << 1;
 pub const CAP_ENCRYPTION: u32 = 1 << 2;
 
+/// This build namespaces its sequence numbers (see [`SEQ_DIR_BIT`]). Both ends
+/// must advertise it: a peer that does not would reuse one GCM nonce across both
+/// directions and both message classes, so the session is refused rather than
+/// downgraded.
+pub const CAP_SEQ_NAMESPACE: u32 = 1 << 3;
+
 impl Hello {
     pub fn write(&self, w: &mut Writer) {
         w.u8(PROTOCOL_VERSION)
@@ -442,6 +488,9 @@ pub enum RejectReason {
     Busy = 3,
     VersionMismatch = 4,
     RateLimited = 5,
+    /// The peer does not advertise [`CAP_SEQ_NAMESPACE`]. Not a wire-format
+    /// change: this is a new value in the existing one-byte reason field.
+    UpdateRequired = 6,
 }
 
 impl RejectReason {
@@ -452,6 +501,9 @@ impl RejectReason {
             RejectReason::Busy => "hub has no free source slot",
             RejectReason::VersionMismatch => "incompatible protocol version",
             RejectReason::RateLimited => "too many connection attempts",
+            RejectReason::UpdateRequired => {
+                "update both apps: this build namespaces sequence numbers and the peer does not"
+            }
         }
     }
 }

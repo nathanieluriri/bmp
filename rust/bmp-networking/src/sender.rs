@@ -12,12 +12,12 @@
 //! for a phone.
 
 use crate::codec::{self, BlockCodec};
-use crate::pairing::{read_ready, read_reject, seal_control, source_finish, source_hello};
+use crate::pairing::{read_reject, seal_control, source_finish, source_hello};
 use crate::transport::UdpLink;
 use bmp_common::{
-    decode_header, BmpError, BmpResult, CodecId, DeviceId, Hello, Identity, MsgKind, PeerRecord,
-    Ready, RejectReason, Session, Stats, Writer, FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS,
-    STANDARD_SAMPLE_RATE,
+    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, Hello, Identity, MsgKind,
+    PeerRecord, Reader, Ready, RejectReason, ReplayGuard, SendSeq, Session, Stats, Writer,
+    CAP_SEQ_NAMESPACE, FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS, STANDARD_SAMPLE_RATE,
 };
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -116,8 +116,11 @@ pub struct Sender {
     session: Option<Session>,
     stream_id: u32,
     encoder: Option<Box<dyn BlockCodec>>,
-    seq: u64,
-    control_seq: u64,
+    /// Per-namespace send counters and the replay guard for what the hub sends.
+    /// Both live exactly as long as the session key: a counter that resets under a
+    /// live key is a reused nonce.
+    send: SendSeq,
+    guard: ReplayGuard,
     stats: SenderStats,
     since: Instant,
     /// The playout buffer the hub asked for, carried in `Ready`. `0` until the
@@ -134,8 +137,8 @@ impl Sender {
             session: None,
             stream_id: 0,
             encoder: None,
-            seq: 0,
-            control_seq: 0,
+            send: SendSeq::for_source(),
+            guard: ReplayGuard::for_phone(),
             stats: SenderStats::default(),
             since: Instant::now(),
             negotiated_buffer_ms: 0,
@@ -239,10 +242,19 @@ impl Sender {
             self.stats.state = SenderState::Rejected(RejectReason::VersionMismatch);
             return Err(BmpError::Pairing("hub does not support encryption".into()));
         }
+        if !session.supports(CAP_SEQ_NAMESPACE) {
+            self.stats.state = SenderState::Rejected(RejectReason::UpdateRequired);
+            return Err(BmpError::Pairing(
+                "hub does not namespace sequence numbers: update both apps".into(),
+            ));
+        }
         self.stats.hub_fingerprint = session.fingerprint().to_string();
         let sas = session.sas_display();
         self.stats.state = SenderState::VerifyingSas { sas };
         self.session = Some(session);
+        // A new key, so both the counters and the guard start again.
+        self.send = SendSeq::for_source();
+        self.guard = ReplayGuard::for_phone();
 
         // Prove key possession before the hub will accept any audio.
         let token = self.sealed(MsgKind::PairConfirm, self.confirm_body())?;
@@ -301,7 +313,6 @@ impl Sender {
         encoder.set_low_latency(ready.buffer_ms < bmp_common::DEFAULT_BUFFER_MS);
         self.encoder = Some(encoder);
         self.stream_id = ready.stream_id;
-        self.seq = 0;
         self.stats.stream_id = ready.stream_id;
         self.stats.codec = Some(codec);
         self.stats.state = SenderState::Live;
@@ -319,22 +330,18 @@ impl Sender {
         if !self.is_live() {
             return Err(BmpError::Protocol("not streaming"));
         }
-        let packet = self.audio_datagram(pcm)?;
+        let (seq, packet) = self.build_audio_datagram(pcm)?;
         let n = self.link.send(&packet, self.cfg.hub).await?;
-        self.seq += 1;
         self.stats.packets += 1;
         self.stats.bytes += n as u64;
-        self.stats.last_seq = self.seq;
+        self.stats.last_seq = seq_counter(seq);
         Ok(n)
     }
 
-    /// Build one sealed audio datagram without sending it.
-    ///
-    /// This is what the wire-format tests inspect and what an embedding host can
-    /// use to check its MTU before committing to a codec. It does **not** advance
-    /// the sequence number, so the next `send_pcm` will reuse it — never call this
-    /// on a live stream.
-    pub fn audio_datagram(&mut self, pcm: &[f32]) -> BmpResult<Vec<u8>> {
+    /// Encode and seal one audio datagram, taking one number from the audio
+    /// namespace. Every seal consumes a number: a number reused under the same
+    /// key is a reused GCM nonce.
+    fn build_audio_datagram(&mut self, pcm: &[f32]) -> BmpResult<(u64, Vec<u8>)> {
         let started = Instant::now();
         let encoder = self
             .encoder
@@ -343,13 +350,14 @@ impl Sender {
         let payload = encoder.encode(pcm)?;
         let encode_us = started.elapsed().as_micros() as u64;
         self.stats.encode_us += encode_us;
+        let seq = self.send.next_audio();
 
         let session = self
             .session
             .as_ref()
             .ok_or(BmpError::Protocol("no session"))?;
         let mut header = bmp_common::Header::new(MsgKind::Audio, self.stream_id);
-        header.seq = self.seq;
+        header.seq = seq;
         header.ts_us = now_us();
         header.set_codec(encoder.id());
         let packet = session.seal(header, &payload)?;
@@ -360,7 +368,17 @@ impl Sender {
                 codec::MAX_DATAGRAM_BYTES
             )));
         }
-        Ok(packet)
+        Ok((seq, packet))
+    }
+
+    /// Build one sealed audio datagram without sending it.
+    ///
+    /// This is what the wire-format tests inspect. It consumes a number from the
+    /// audio namespace exactly like `send_pcm`, so never call it on a live stream.
+    /// `pub` only because the integration tests are a separate crate.
+    #[doc(hidden)]
+    pub fn audio_datagram(&mut self, pcm: &[f32]) -> BmpResult<Vec<u8>> {
+        Ok(self.build_audio_datagram(pcm)?.1)
     }
 
     /// Send several blocks, as produced by one capture callback.
@@ -413,7 +431,8 @@ impl Sender {
         self.session = None;
         self.encoder = None;
         self.stream_id = 0;
-        self.seq = 0;
+        self.send = SendSeq::for_source();
+        self.guard = ReplayGuard::for_phone();
         self.stats.state = SenderState::Idle;
     }
 
@@ -427,17 +446,12 @@ impl Sender {
     }
 
     fn sealed(&mut self, kind: MsgKind, body: Vec<u8>) -> BmpResult<Vec<u8>> {
-        let seq = self.next_control();
+        let seq = self.send.next_control();
         let session = self
             .session
             .as_ref()
             .ok_or(BmpError::Protocol("no session"))?;
         seal_control(session, kind, self.stream_id, seq, &body)
-    }
-
-    fn next_control(&mut self) -> u64 {
-        self.control_seq += 1;
-        self.control_seq
     }
 
     /// Wait for one datagram from the hub whose header passes `want`.
@@ -495,32 +509,51 @@ impl Sender {
             if left.is_zero() {
                 return Err(BmpError::Timeout);
             }
-            match self.link.recv_timeout(&mut buf, left).await? {
-                Some((n, from)) if from == self.cfg.hub => {
-                    let bytes = buf[..n].to_vec();
-                    let Ok(h) = decode_header(&bytes) else {
-                        continue;
-                    };
-                    if h.kind == MsgKind::Reject as u8 {
-                        return Err(rejected(&bytes));
-                    }
-                    if h.kind != MsgKind::Ready as u8 {
-                        continue;
-                    }
-                    let session = self
-                        .session
-                        .as_ref()
-                        .ok_or(BmpError::Protocol("no session"))?;
-                    match read_ready(session, &bytes) {
-                        Ok(r) => return Ok(r),
-                        Err(e) => {
-                            log::debug!("bmp source: unusable ready: {e}");
-                            continue;
-                        }
-                    }
+            // The receive is its own statement so that no borrow of `self` is live
+            // while the replay guard below is consulted.
+            let got = self.link.recv_timeout(&mut buf, left).await?;
+            let Some((n, from)) = got else {
+                return Err(BmpError::Timeout);
+            };
+            if from != self.cfg.hub {
+                continue; // someone else's traffic, or a spoofed source address
+            }
+            let bytes = buf[..n].to_vec();
+            let Ok(h) = decode_header(&bytes) else {
+                continue;
+            };
+            if h.kind == MsgKind::Reject as u8 {
+                return Err(rejected(&bytes));
+            }
+            if h.kind != MsgKind::Ready as u8 {
+                continue;
+            }
+            let opened = match self.session.as_ref() {
+                Some(s) => s.open(&bytes),
+                None => return Err(BmpError::Protocol("no session")),
+            };
+            let Ok((hdr, payload)) = opened else {
+                log::debug!("bmp source: unusable ready");
+                continue;
+            };
+            if hdr.kind != MsgKind::Ready as u8 {
+                continue;
+            }
+            // Only now that it opened is it worth asking whether it is new.
+            let verdict = self.guard.check(hdr.seq, MsgKind::Ready);
+            if !verdict.is_accept() {
+                log::debug!(
+                    "bmp source: dropping a {verdict:?} ready (seq {:#018x})",
+                    hdr.seq
+                );
+                continue;
+            }
+            match Ready::read(&mut Reader::new(&payload)) {
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    log::debug!("bmp source: unusable ready: {e}");
+                    continue;
                 }
-                Some(_) => continue,
-                None => return Err(BmpError::Timeout),
             }
         }
     }
