@@ -641,6 +641,12 @@ pub async fn start_hub(cfg: HubStartDto) -> Result<HubStateDto, String> {
         if !cfg.device.is_empty() {
             ec = ec.with_device(cfg.device.clone());
         }
+        // One lever, two effects: a buffer below the default target means the
+        // operator pulled for latency, so shrink the output callback period on top
+        // of the (already smaller) jitter prefill. `buffer_ms` reaches the jitter
+        // buffer through `HubConfig`; this covers the sink's own share.
+        let low_latency = cfg.buffer_ms.clamp(10, 500) < bmp_common::DEFAULT_BUFFER_MS;
+        ec = ec.with_low_latency(low_latency);
         AudioEngine::start(ec).map_err(err)?
     };
     let engine = Arc::new(Mutex::new(engine));
@@ -1134,9 +1140,10 @@ async fn drive(
     let block_ms = bmp_common::PACKET_MS as u64;
     let tick = Duration::from_millis(block_ms);
     // A live passthrough must favour *now* over *complete*: once we are live, never
-    // hand the network more than this much buffered audio, so a stall cannot leave
-    // seconds of stale sound queued behind the fresh stuff.
-    let max_lead_blocks = (250 / block_ms).max(1) as usize;
+    // hand the network more than a bounded amount of buffered audio, so a stall
+    // cannot leave seconds of stale sound queued behind the fresh stuff. The exact
+    // ceiling follows the hub's own playout target (see the loop), tightened when
+    // the hub pulled for low latency.
     let clock = tokio::time::Instant::now();
     let mut sent_blocks: u64 = 0;
     let mut last_ping = std::time::Instant::now();
@@ -1155,6 +1162,13 @@ async fn drive(
             }
             let block = {
                 let Ok(mut q) = queue.lock() else { break };
+                // Send-ahead follows the hub's playout buffer: ~3x it, floored at
+                // 120 ms so a jittery link still has slack and capped at 250 ms
+                // (the old fixed budget) so a default hub is unchanged. A
+                // low-latency hub (buffer 40 ms) trims stale audio after a stall
+                // roughly twice as fast, pulling the tail-in latency down.
+                let lead_ms = (s.buffer_ms() as u64 * 3).clamp(120, 250);
+                let max_lead_blocks = (lead_ms / block_ms).max(1) as usize;
                 // Shed the stale head so latency stays bounded after a stall.
                 while q.len() / need > max_lead_blocks {
                     for _ in 0..need {

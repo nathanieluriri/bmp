@@ -460,6 +460,10 @@ mod cpal_sink {
         format: PcmFormat,
         wire: Wire,
         counters: Arc<SinkCounters>,
+        /// Output callback buffer. `Default` normally; a small `Specific` period
+        /// in low-latency mode (always inside the device's advertised range, so
+        /// the stream still opens). This is the sink's own share of end-to-end lag.
+        buffer_size: cpal::BufferSize,
         stream: Option<cpal::Stream>,
     }
 
@@ -472,7 +476,13 @@ mod cpal_sink {
 
     impl CpalSink {
         /// Open a device by name (or the system default) and negotiate a format.
-        pub fn open(target: Option<&DeviceInfo>) -> BmpResult<Self> {
+        ///
+        /// `low_latency` shrinks the requested callback period toward the device's
+        /// advertised minimum so the sink stops holding a full default period of
+        /// audio, at the cost of less slack for the mix thread. It never asks for a
+        /// period the device cannot run: the value is clamped to the reported range,
+        /// and devices that advertise no concrete range keep `BufferSize::Default`.
+        pub fn open(target: Option<&DeviceInfo>, low_latency: bool) -> BmpResult<Self> {
             let host = cpal::default_host();
             let device = match target {
                 Some(t) => host
@@ -493,6 +503,24 @@ mod cpal_sink {
                 .map_err(|_| BmpError::Unsupported("device has no default output config"))?;
             let channels = default.channels();
             let rate = default.sample_rate().0;
+            let buffer_size = if low_latency {
+                match &default.buffer_size {
+                    cpal::SupportedBufferSize::Range { min, max } => {
+                        // ~5 ms of frames at the device rate, lifted to the device
+                        // floor and capped at its ceiling so it stays supported.
+                        let want = (rate / 200).max(1);
+                        let chosen = want.max(*min).min(*max);
+                        if chosen > 0 {
+                            cpal::BufferSize::Specific(chosen)
+                        } else {
+                            cpal::BufferSize::Default
+                        }
+                    }
+                    cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
+                }
+            } else {
+                cpal::BufferSize::Default
+            };
             let wire = match default.sample_format() {
                 cpal::SampleFormat::F32 => Wire::F32,
                 cpal::SampleFormat::I16 => Wire::I16,
@@ -524,6 +552,7 @@ mod cpal_sink {
                 },
                 wire,
                 counters: SinkCounters::new(),
+                buffer_size,
                 stream: None,
             })
         }
@@ -536,7 +565,7 @@ mod cpal_sink {
             cpal::StreamConfig {
                 channels: self.format.channels,
                 sample_rate: cpal::SampleRate(self.format.sample_rate),
-                buffer_size: cpal::BufferSize::Default,
+                buffer_size: self.buffer_size,
             }
         }
 
@@ -623,12 +652,12 @@ pub use cpal_sink::CpalSink;
 /// when the machine has no audio backend at all — both are expected cases, so
 /// callers fall back to [`NullSink`] rather than treating it as fatal.
 #[cfg(feature = "device")]
-pub fn device_sink(target: Option<&DeviceInfo>) -> BmpResult<Box<dyn AudioSink>> {
-    Ok(Box::new(CpalSink::open(target)?))
+pub fn device_sink(target: Option<&DeviceInfo>, low_latency: bool) -> BmpResult<Box<dyn AudioSink>> {
+    Ok(Box::new(CpalSink::open(target, low_latency)?))
 }
 
 #[cfg(not(feature = "device"))]
-pub fn device_sink(_target: Option<&DeviceInfo>) -> BmpResult<Box<dyn AudioSink>> {
+pub fn device_sink(_target: Option<&DeviceInfo>, _low_latency: bool) -> BmpResult<Box<dyn AudioSink>> {
     Err(BmpError::Unsupported(
         "bmp-audio-engine was built without the `device` feature",
     ))
@@ -812,7 +841,7 @@ mod tests {
     #[test]
     fn device_sink_fails_gracefully_without_a_backend() {
         // Headless container: either no `device` feature, or no default device.
-        match device_sink(None) {
+        match device_sink(None, false) {
             Ok(sink) => assert!(sink.format().sample_rate > 0),
             Err(e) => assert!(!format!("{e}").is_empty()),
         }

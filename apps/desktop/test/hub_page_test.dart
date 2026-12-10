@@ -123,6 +123,50 @@ void main() {
     expect(h.hub.running, isFalse);
   });
 
+  testWidgets('low-latency toggle reopens the hub with a tight buffer',
+      (tester) async {
+    final h = await mountHub(tester, state: fakeHubState(running: true));
+    await settle(tester);
+
+    expect(find.byKey(const Key('low-latency')), findsOneWidget);
+    expect(h.hub.lowLatency, isFalse);
+
+    await tester.tap(find.byKey(const Key('low-latency')));
+    await settle(tester);
+
+    // Flipping it on must shrink the buffer AND reopen the engine, because the
+    // output callback period only changes when the sink is rebuilt.
+    expect(h.hub.lowLatency, isTrue);
+    expect(h.backend.lastBufferMs, 40);
+    expect(h.backend.calls, contains('stopHub'));
+    expect(h.backend.calls, contains('startHub:48090:true'));
+
+    // And back off to the balanced 80 ms on the second flip.
+    await tester.tap(find.byKey(const Key('low-latency')));
+    await settle(tester);
+    expect(h.hub.lowLatency, isFalse);
+    expect(h.backend.lastBufferMs, 80);
+  });
+
+  testWidgets('low-latency toggle stages the buffer without a restart when idle',
+      (tester) async {
+    final h = await mountHub(tester, state: fakeHubState(running: false));
+    await settle(tester);
+
+    await tester.tap(find.byKey(const Key('low-latency')));
+    await settle(tester);
+
+    // Not running: only remember the intent, do not open a hub behind the user's
+    // back. The next Start will carry the tight buffer.
+    expect(h.backend.calls, isNot(contains('stopHub')));
+    expect(h.backend.lastBufferMs, isNull);
+    expect(h.hub.bufferMs, 40);
+
+    await tester.tap(find.byKey(const Key('start-stop')));
+    await settle(tester);
+    expect(h.backend.lastBufferMs, 40);
+  });
+
   testWidgets('a pending pairing shows its SAS code and both buttons',
       (tester) async {
     final h = await mountHub(

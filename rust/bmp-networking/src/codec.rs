@@ -44,6 +44,14 @@ pub trait BlockCodec: Send {
     fn packet_bytes(&self) -> usize {
         bmp_common::HEADER_LEN + self.bitrate_bps() as usize / 8 * 10 / 1000
     }
+
+    /// Trade error resilience for latency on the encoder side. In low-latency mode
+    /// an Opus encoder stops bundling in-band FEC, so a dropped packet is
+    /// concealed immediately instead of forcing the receiver to hold a packet back
+    /// to rebuild it. Best-effort: an unsupported codec or a rejected setting
+    /// leaves the encoder on its robust defaults. PCM has no FEC, so the default
+    /// is a no-op.
+    fn set_low_latency(&mut self, _on: bool) {}
 }
 
 fn check_block(pcm: &[f32]) -> BmpResult<usize> {
@@ -226,6 +234,16 @@ impl BlockCodec for OpusCodec {
     fn bitrate_bps(&self) -> u32 {
         self.bitrate
     }
+
+    fn set_low_latency(&mut self, on: bool) {
+        // FEC is a latency tax: a lost frame can only be rebuilt from the *next*
+        // packet, so the receiver must hold audio back to wait for it. On a clean
+        // link the operator pulled for latency, so drop the redundancy and the
+        // loss budget that drives it. Best-effort — a rejected setting just keeps
+        // the robust defaults rather than failing the stream.
+        let _ = self.enc.set_inband_fec(!on);
+        let _ = self.enc.set_packet_loss_perc(if on { 0 } else { 10 });
+    }
 }
 
 /// Choose the codec both ends can use. Opus wins when the peer advertises it,
@@ -344,6 +362,24 @@ mod tests {
             out.iter().all(|&s| s.abs() <= 1.0),
             "concealment must stay bounded"
         );
+    }
+
+    #[cfg(feature = "opus")]
+    #[test]
+    fn low_latency_mode_still_round_trips() {
+        // The whole point of the toggle is that it must not corrupt the stream:
+        // flip FEC off mid-session and the next block still decodes to a full
+        // frame count. A strict "packets got smaller" assertion would be flaky
+        // (FEC only pads when the encoder expects loss), so we check correctness.
+        let mut c = OpusCodec::new(64_000).unwrap();
+        let pcm = ramp();
+        let _ = c.encode(&pcm).unwrap();
+        c.set_low_latency(true);
+        let wire = c.encode(&pcm).unwrap();
+        assert!(!wire.is_empty(), "a low-latency block still produces payload");
+        let mut out = vec![0.0f32; pcm.len()];
+        let frames = c.decode(&wire, &mut out).unwrap();
+        assert_eq!(frames, FRAMES_PER_PACKET, "a low-latency block must decode fully");
     }
 
     #[test]

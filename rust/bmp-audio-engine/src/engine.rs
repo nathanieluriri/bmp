@@ -50,6 +50,9 @@ pub struct EngineConfig {
     pub tick_ms: u64,
     /// Run the pump thread. `false` mixes inline instead.
     pub spawn_pump: bool,
+    /// Trade slack for speed: shrink the output callback buffer alongside the
+    /// jitter target. `false` keeps the OS default period (max robustness).
+    pub low_latency: bool,
 }
 
 impl Default for EngineConfig {
@@ -62,6 +65,7 @@ impl Default for EngineConfig {
             ring_ms: 250,
             tick_ms: 5,
             spawn_pump: true,
+            low_latency: false,
         }
     }
 }
@@ -74,6 +78,11 @@ impl EngineConfig {
 
     pub fn with_buffer_ms(mut self, ms: u32) -> Self {
         self.buffer_ms = ms;
+        self
+    }
+
+    pub fn with_low_latency(mut self, on: bool) -> Self {
+        self.low_latency = on;
         self
     }
 
@@ -404,7 +413,7 @@ impl AudioEngine {
             .device
             .as_deref()
             .and_then(|n| crate::devices::select_device(Some(n)));
-        let sink = crate::sink::device_sink(target.as_ref()).map_err(|e| {
+        let sink = crate::sink::device_sink(target.as_ref(), cfg.low_latency).map_err(|e| {
             log::info!("bmp: no output device ({e}); rendering to a null sink");
             e
         });

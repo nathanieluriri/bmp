@@ -174,6 +174,18 @@ class _ControlsCard extends StatelessWidget {
                 ),
               ],
             ),
+            SwitchListTile(
+              key: const Key('low-latency'),
+              contentPadding: EdgeInsets.zero,
+              value: hub.lowLatency,
+              title: const Text('Low-latency mode'),
+              subtitle: Text(
+                hub.lowLatency
+                    ? 'Tight buffers: lowest delay, but may stutter on a lossy Wi-Fi link.'
+                    : 'Balanced 80 ms buffer. Turn on to shave delay on a clean link.',
+              ),
+              onChanged: hub.busy ? null : hub.setLowLatency,
+            ),
             if (state != null && !state!.hasBackend && running)
               Padding(
                 padding: const EdgeInsets.only(top: 8),

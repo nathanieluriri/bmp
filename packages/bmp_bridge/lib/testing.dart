@@ -219,6 +219,11 @@ class FakeBmpBackend implements BmpBackend {
   List<DeviceDto> deviceList = [fakeDevice()];
   Object? failOn;
 
+  /// The jitter/playout buffer the last `startHub` asked for, so a test can prove
+  /// the low-latency toggle actually reaches the config (the call string stays
+  /// stable for the other assertions).
+  int? lastBufferMs;
+
   void _maybeThrow(String what) {
     if (failOn == what) {
       throw StateError('boom from $what');
@@ -228,6 +233,7 @@ class FakeBmpBackend implements BmpBackend {
   @override
   Future<HubStateDto> startHub(HubStartDto cfg) async {
     calls.add('startHub:${cfg.port}:${cfg.requirePairing}');
+    lastBufferMs = cfg.bufferMs;
     _maybeThrow('startHub');
     hubStateValue = fakeHubState(running: true);
     return hubStateValue;

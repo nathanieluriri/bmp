@@ -120,6 +120,10 @@ pub struct Sender {
     control_seq: u64,
     stats: SenderStats,
     since: Instant,
+    /// The playout buffer the hub asked for, carried in `Ready`. `0` until the
+    /// handshake lands. The send-ahead in `drive()` and the encoder's FEC both
+    /// follow it, so one hub-side switch retunes the whole uplink.
+    negotiated_buffer_ms: u32,
 }
 
 impl Sender {
@@ -134,6 +138,7 @@ impl Sender {
             control_seq: 0,
             stats: SenderStats::default(),
             since: Instant::now(),
+            negotiated_buffer_ms: 0,
         }
     }
 
@@ -155,6 +160,16 @@ impl Sender {
 
     pub fn is_live(&self) -> bool {
         matches!(self.stats.state, SenderState::Live)
+    }
+
+    /// The hub's requested playout buffer (ms), or the default before the
+    /// handshake resolves it. `drive()` sizes its send-ahead from this.
+    pub fn buffer_ms(&self) -> u32 {
+        if self.negotiated_buffer_ms == 0 {
+            bmp_common::DEFAULT_BUFFER_MS
+        } else {
+            self.negotiated_buffer_ms
+        }
     }
 
     /// The 6 digit code, once keys are derived. Empty before that.
@@ -278,7 +293,13 @@ impl Sender {
             });
         }
         let codec = CodecId::from_u8(ready.codec)?;
-        self.encoder = Some(codec::build(codec, ready.max_bitrate.min(self.cfg.bitrate))?);
+        let mut encoder = codec::build(codec, ready.max_bitrate.min(self.cfg.bitrate))?;
+        self.negotiated_buffer_ms = ready.buffer_ms;
+        // A hub that asked for a sub-default buffer is chasing latency: drop the
+        // encoder's in-band FEC so a loss is concealed now, not recovered a packet
+        // later.
+        encoder.set_low_latency(ready.buffer_ms < bmp_common::DEFAULT_BUFFER_MS);
+        self.encoder = Some(encoder);
         self.stream_id = ready.stream_id;
         self.seq = 0;
         self.stats.stream_id = ready.stream_id;

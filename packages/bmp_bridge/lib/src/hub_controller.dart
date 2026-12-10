@@ -36,9 +36,20 @@ class HubController extends ChangeNotifier {
   final int port;
   final bool requirePairing;
   final int maxSources;
-  final int bufferMs;
+  int bufferMs;
   final String identity;
   final bool announce;
+
+  /// The balanced target the toggle returns to when low-latency mode is off.
+  static const int defaultBufferMs = 80;
+
+  /// The tight target for low-latency mode. Below the Rust-side default, so
+  /// `start_hub` also shrinks the output callback period and the phone drops
+  /// its in-band FEC — one switch, retuned end to end.
+  static const int lowLatencyBufferMs = 40;
+
+  /// Whether the hub is running with a sub-default (low-latency) buffer.
+  bool get lowLatency => bufferMs < defaultBufferMs;
 
   /// Diagnostic mode: capture the mix to this WAV instead of playing it. Empty
   /// means play normally.
@@ -126,6 +137,23 @@ class HubController extends ChangeNotifier {
   Future<void> stop() => _guard(() async {
         _state = await _backend.stopHub();
       }, 'could not stop the hub');
+
+  /// Switch between the balanced and low-latency playout buffers. Restarting
+  /// reopens the engine, so both the smaller jitter buffer and the smaller
+  /// output callback period take effect immediately rather than on the next
+  /// manual start. If the hub is not running this only stages the setting.
+  Future<void> setLowLatency(bool on) async {
+    if (lowLatency == on) {
+      return;
+    }
+    bufferMs = on ? lowLatencyBufferMs : defaultBufferMs;
+    if (!running) {
+      notifyListeners();
+      return;
+    }
+    await stop();
+    await start();
+  }
 
   Future<void> refreshDevices() => _guard(() async {
         _devices = _backend.listDevices();

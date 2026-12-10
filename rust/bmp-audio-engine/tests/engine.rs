@@ -421,3 +421,35 @@ fn device_selection_is_reported_even_when_hardware_is_absent() {
     assert!(!engine.is_playing());
     assert_eq!(info.choose_format().unwrap().sample_rate, 48_000);
 }
+
+#[test]
+fn low_latency_is_off_by_default_and_only_turns_the_output_buffer() {
+    // The toggle must not leak into anything else: default stays balanced, and
+    // turning it on changes only `low_latency`, leaving the buffer target and the
+    // rest of the config alone.
+    assert!(
+        !EngineConfig::default().low_latency,
+        "the hub is balanced unless the operator asks for speed"
+    );
+    let tuned = EngineConfig::default().with_buffer_ms(40).with_low_latency(true);
+    assert!(tuned.low_latency);
+    assert_eq!(tuned.buffer_ms, 40, "low_latency must not clobber the buffer target");
+}
+
+#[test]
+fn a_smaller_target_buffer_starts_playback_with_less_prefill() {
+    // The latency win a low-latency hub buys: the jitter buffer goes live sooner.
+    // Five 10 ms blocks is 50 ms of audio — past a 40 ms prefill floor but not
+    // past an 80 ms one, so the tight buffer is already audible while the
+    // balanced one still waits and renders silence.
+    let tight = render_const(0.5, 5, 20, 40);
+    let balanced = render_const(0.5, 5, 20, 80);
+    assert!(
+        tight.iter().any(|&s| s.abs() > 0.1),
+        "a 40 ms buffer should be playing after 50 ms of audio"
+    );
+    assert!(
+        !balanced.iter().any(|&s| s.abs() > 0.1),
+        "an 80 ms buffer should still be prefilling at 50 ms"
+    );
+}
