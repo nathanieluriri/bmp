@@ -1091,7 +1091,12 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
     let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
     let stop = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicU64::new(0));
-    let task = tokio::spawn(drive(Arc::clone(&sender), Arc::clone(&queue), Arc::clone(&stop)));
+    let task = tokio::spawn(drive(
+        Arc::clone(&sender),
+        Arc::clone(&queue),
+        Arc::clone(&stop),
+        Arc::clone(&dropped),
+    ));
     dto.hub = hub_label.clone();
     // Seed the cache so the very first poll after connect() already shows the code,
     // even if it happens to race drive() holding the sender lock.
@@ -1112,23 +1117,33 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
 }
 
 /// Pull from the capture queue at the sender's own pace.
+///
+/// Pacing is anchored to the wall clock, not to a fixed sleep: every tick we hand
+/// the sender *all* the blocks the clock says are already due. Sending one block
+/// per `sleep(tick)` instead makes the cost of each send (encode + seal + UDP +
+/// lock) eat into the next block's budget, so on a phone the loop drifts behind
+/// the capture rate, the queue creeps to its ceiling, and the user hears seconds
+/// of echo plus drop-crackle (acceptance criteria 1/4/5).
 async fn drive(
     sender: Arc<tokio::sync::Mutex<Sender>>,
     queue: Arc<Mutex<VecDeque<f32>>>,
     stop: Arc<AtomicBool>,
+    dropped: Arc<AtomicU64>,
 ) {
     let need = BLOCK_FRAMES * STANDARD_CHANNELS as usize;
+    let block_ms = bmp_common::PACKET_MS as u64;
+    let tick = Duration::from_millis(block_ms);
+    // A live passthrough must favour *now* over *complete*: once we are live, never
+    // hand the network more than this much buffered audio, so a stall cannot leave
+    // seconds of stale sound queued behind the fresh stuff.
+    let max_lead_blocks = (250 / block_ms).max(1) as usize;
+    let clock = tokio::time::Instant::now();
+    let mut sent_blocks: u64 = 0;
     let mut last_ping = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        let block: Vec<f32> = {
-            let Ok(mut q) = queue.lock() else { break };
-            if q.len() < need {
-                Vec::new()
-            } else {
-                (0..need).map(|_| q.pop_front().unwrap_or(0.0)).collect()
-            }
-        };
-        {
+        // How many blocks should already be on the wire if we were keeping pace.
+        let due = clock.elapsed().as_millis() as u64 / block_ms;
+        while sent_blocks < due && !stop.load(Ordering::Relaxed) {
             let mut s = sender.lock().await;
             if !s.is_live() {
                 // connect() may have stopped waiting before a human pressed Allow.
@@ -1136,18 +1151,41 @@ async fn drive(
                 // the phone stuck on "waiting for approval" with nothing ever sent.
                 let _ = s.wait_for_ready().await;
                 last_ping = std::time::Instant::now();
-            } else if !block.is_empty() {
-                let _ = s.send_pcm(&block).await;
-                last_ping = std::time::Instant::now();
-            } else if last_ping.elapsed() >= Duration::from_secs(1) {
-                // Live but the user has not started capture yet. Send something or the
-                // hub's drop timer releases the slot mid-consent and the first audio
-                // datagrams land on a dead session.
+                break;
+            }
+            let block = {
+                let Ok(mut q) = queue.lock() else { break };
+                // Shed the stale head so latency stays bounded after a stall.
+                while q.len() / need > max_lead_blocks {
+                    for _ in 0..need {
+                        if q.pop_front().is_some() {
+                            dropped.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                if q.len() >= need {
+                    (0..need).map(|_| q.pop_front().unwrap_or(0.0)).collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
+            };
+            if block.is_empty() {
+                break;
+            }
+            let _ = s.send_pcm(&block).await;
+            sent_blocks += 1;
+            last_ping = std::time::Instant::now();
+        }
+        // Live but capture has not filled a block yet: keep the hub's slot warm so
+        // its drop timer does not release us mid-consent.
+        {
+            let mut s = sender.lock().await;
+            if s.is_live() && last_ping.elapsed() >= Duration::from_secs(1) {
                 let _ = s.keepalive().await;
                 last_ping = std::time::Instant::now();
             }
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(tick).await;
     }
     let mut s = sender.lock().await;
     let _ = s.disconnect().await;
