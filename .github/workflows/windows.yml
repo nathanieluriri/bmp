@@ -31,9 +31,9 @@ jobs:
           if (-not $src) { throw 'audiopus_sys sources were not found in the cargo registry' }
           Write-Output "libopus source: $src"
           cmake -S $src -B C:\opus-build `
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
-            -DBUILD_SHARED_LIBS=OFF `
-            -DCMAKE_INSTALL_PREFIX=C:\opus-install
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
+            "-DBUILD_SHARED_LIBS=OFF" `
+            "-DCMAKE_INSTALL_PREFIX=C:\opus-install"
           cmake --build C:\opus-build --target install --config Release
           if (-not (Test-Path 'C:\opus-install\lib\opus.lib')) { throw 'opus.lib was not installed' }
           Add-Content -Path $env:GITHUB_ENV -Value 'OPUS_STATIC=1'
@@ -75,9 +75,9 @@ jobs:
           if (-not $src) { throw 'audiopus_sys sources were not found in the cargo registry' }
           Write-Output "libopus source: $src"
           cmake -S $src -B C:\opus-build `
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
-            -DBUILD_SHARED_LIBS=OFF `
-            -DCMAKE_INSTALL_PREFIX=C:\opus-install
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
+            "-DBUILD_SHARED_LIBS=OFF" `
+            "-DCMAKE_INSTALL_PREFIX=C:\opus-install"
           cmake --build C:\opus-build --target install --config Release
           if (-not (Test-Path 'C:\opus-install\lib\opus.lib')) { throw 'opus.lib was not installed' }
           Add-Content -Path $env:GITHUB_ENV -Value 'OPUS_STATIC=1'
