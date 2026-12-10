@@ -982,7 +982,9 @@ fn local_ip() -> Option<std::net::Ipv4Addr> {
 /// this exists so the desktop app (and tests) can find a hub on another machine
 /// without anyone typing an address.
 pub async fn scan_hubs(timeout_ms: u64) -> Result<Vec<FoundHubDto>, String> {
-    let sock = bmp_networking::discovery::bind_mdns_socket().map_err(err)?;
+    // Browse from an ephemeral port, not 5353: on Android the system mdnsd owns
+    // 5353 and can swallow the hub's unicast reply before this socket sees it.
+    let sock = bmp_networking::discovery::bind_browse_socket().map_err(err)?;
     let dest = SocketAddr::from((MDNS_GROUP_V4, MDNS_PORT));
     sock.send_to(&build_query(), dest).await.map_err(err)?;
 

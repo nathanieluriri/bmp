@@ -426,6 +426,28 @@ pub fn bind_mdns_socket_on(iface: Option<Ipv4Addr>) -> BmpResult<tokio::net::Udp
     tokio::net::UdpSocket::from_std(s.into()).map_err(BmpError::Io)
 }
 
+/// A socket for *browsing* (`scan_hubs`), bound to an **ephemeral** local port
+/// rather than 5353.
+///
+/// On Android the system `mdnsd` (SELinux user `mdnsr`) permanently owns 5353 next
+/// to the app. A browser that binds 5353 can still *send* its query, but the hub's
+/// unicast mDNS reply to `phone:5353` races with `mdnsd` for delivery and frequently
+/// never reaches the app socket, so `recv_from` starves and the list comes back empty.
+/// The hub answers by unicasting back to the querier's source address/port
+/// ([`run_responder`]), so browsing from a port only this app owns makes the reply
+/// land unambiguously. Sending a multicast query needs no bind to 5353 and no group
+/// join, so this is strictly more reliable on every target.
+pub fn bind_browse_socket() -> BmpResult<tokio::net::UdpSocket> {
+    use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    s.bind(&SockAddr::from(SocketAddr::from((
+        Ipv4Addr::UNSPECIFIED,
+        0,
+    ))))?;
+    s.set_nonblocking(true)?;
+    tokio::net::UdpSocket::from_std(s.into()).map_err(BmpError::Io)
+}
+
 /// Whether an inbound mDNS message is a browse query this hub should answer:
 /// a request (the QR bit clear, so not an answer we looped back ourselves) for
 /// the BMP service type.
@@ -637,6 +659,19 @@ mod tests {
         let m = parse(&bytes).unwrap();
         let ptr = m.records.iter().find(|r| r.rtype == TYPE_PTR).unwrap();
         assert_eq!(ptr.ttl, 0, "a goodbye must have a zero TTL");
+    }
+
+    #[tokio::test]
+    async fn the_browse_socket_never_binds_port_5353() {
+        // Regression: browsing on Android must avoid 5353 (system mdnsd owns it and
+        // swallows the hub's unicast reply). The browse socket is ephemeral, so the
+        // reply lands on a port only this app owns.
+        let s = bind_browse_socket().unwrap();
+        assert_ne!(
+            s.local_addr().unwrap().port(),
+            MDNS_PORT,
+            "browse must not bind the shared 5353 port"
+        );
     }
 
     #[test]
