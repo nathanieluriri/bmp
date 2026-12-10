@@ -392,6 +392,28 @@ the right samples come out the right side. That is strong evidence for criteria 
    Flutter 3.44.2 / Dart 3.12.2 is older than the `sdk: ^3.14.2` the packages
    require. All gates and builds run in GitHub Actions with Flutter pinned to 3.50.2.
 
+8. **The shipped Windows test build predates the AC 7 fix, so a tester following
+   `RUN-WINDOWS.txt` step 5 reproduces finding 1 as if it were still open.** The zip
+   (`BMP-windows-hub-cli-v0.1.0.zip`, a mingw `x86_64-pc-windows-gnu` build) was cut
+   before `0a2b0be`, and both binaries print `BMP 0.1.0`, so nothing in the console
+   tells the tester which one they are holding. Measured A/B on this machine with one
+   script, one trust store and one source identity (`e2e/run-ab.ps1`: approve once,
+   restart the hub, reconnect with no approval):
+
+   | reconnect after a hub restart | shipped exe, 3 059 385 B, `3E68…C7BC` | CI exe, 2 446 848 B, `19AB…22E7` |
+   |---|---|---|
+   | source state | `waiting for approval` | `live` |
+   | hub `rx` | 2 pkts | 604 pkts |
+   | hub verdict | `a source timed out; releasing its slot` + `FAIL: the recording is silent` | `source said goodbye` |
+   | `reconnect.wav` | peak 0.000, 0 of 1 200 non-silent windows | peak 0.4176, 593 of 1 200 non-silent windows, 0 gaps, 440.04 Hz |
+
+   So AC 7 is fixed in `main` and the repro is a stale artifact. Do **not** close the
+   gap by dropping the CI exe into the shipped folder: that build is MSVC and imports
+   `VCRUNTIME140.dll`, whereas `RUN-WINDOWS.txt` promises no Visual C++ redistributable
+   is needed. Either publish a `x86_64-pc-windows-gnu` artifact from CI or state the
+   dependency in the instructions, and put the commit and the exe's SHA-256 in
+   `RUN-WINDOWS.txt` so a stale build is detectable before someone burns an hour on it.
+
 ### Gate results (GitHub Actions, ubuntu-latest, Flutter 3.50.2 / Dart 3.14.2)
 
 | Gate | Expected | Measured |
@@ -401,3 +423,5 @@ the right samples come out the right side. That is strong evidence for criteria 
 | `flutter test` (3 packages) | 75 passed | passed — 36 + 23 counted in the log, 16 declared in `apps/desktop/test/hub_page_test.dart`, whose per-test lines are missing from the captured log |
 | `flutter analyze --no-pub …` | No issues found | **No issues found!** |
 | `bmp-cli selftest --ms 800` (CI-built MSVC exe, this machine) | ALL CHECKS PASSED | **ALL CHECKS PASSED**, exit 0 |
+| `windows.yml` (cli + desktop, MSVC) | builds | **success** at `e90d325`: `bmp-cli.exe` and `bmp_desktop.exe` + `bmp_bridge.dll` |
+| `android.yml` (arm64 APK) | APK carries `libbmp_bridge.so` | **success** at `e90d325` after the explicit cargo step and the `LIBOPUS_LIB_DIR` prefix fix |
