@@ -32,8 +32,8 @@
 use crate::error::{BmpError, BmpResult};
 use crate::protocol::{
     decode_header, encode_header, seq_class_matches, seq_counter, seq_namespace, Header, Hello,
-    MsgKind, Reader, Writer, FLAG_ENCRYPTED, HEADER_LEN, SEQ_CLASS_BIT, SEQ_COUNTER_MASK,
-    SEQ_DIR_BIT, SEQ_NAMESPACES,
+    MsgKind, Reader, Writer, FLAG_ENCRYPTED, HEADER_LEN, SEQ_COUNTER_MASK, SEQ_DIR_BIT,
+    SEQ_NAMESPACES,
 };
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::aead::generic_array::typenum::U12;
