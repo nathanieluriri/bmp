@@ -101,12 +101,18 @@ add_custom_target(bmp_bridge ALL
 # The runner opens the library next to the executable, so it has to be copied
 # there, and it has to exist before the runner links.
 add_dependencies(${BINARY_NAME} bmp_bridge)
-add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+
+# add_custom_command(TARGET ...) is only legal in the directory that creates the
+# target, and ${BINARY_NAME} is created in runner/CMakeLists.txt. Using it here
+# fails configuration with "TARGET 'bmp_desktop' was not created in this
+# directory", so the copy is a target of its own that depends on the executable.
+add_custom_target(bmp_bridge_bundle ALL
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     "${BMP_BRIDGE_DLL}" "$<TARGET_FILE_DIR:${BINARY_NAME}>/bmp_bridge.dll"
   COMMENT "Copying bmp_bridge.dll next to ${BINARY_NAME}.exe"
   VERBATIM
 )
+add_dependencies(bmp_bridge_bundle ${BINARY_NAME})
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can
