@@ -20,6 +20,9 @@ node_modules/
 # store full of paired phones. Both are created on first run.
 bmp-hub.key
 bmp-peers.json
+# Scratch output of e2e/run-e2e.ps1 and e2e/run-ab.ps1: recordings, source logs and
+# the per-run trust stores. Regenerate them, never commit them.
+e2e/work*/
 
 # Cargo.lock IS committed. This workspace ships as applications, not libraries, so
 # the lockfile is what makes "cargo test says 183 passed" reproducible for whoever

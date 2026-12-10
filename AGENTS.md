@@ -102,6 +102,11 @@ Gotchas that are already paid for:
 - `bmp-cli selftest --ms 800` is the cheapest proof a binary runs at all:
   pairing, AES-256-GCM, Opus, jitter buffer, decode, mix, gain — no network, no
   sound device. Expected last line: `ALL CHECKS PASSED`.
+- `e2e/run-ab.ps1` checks a **built exe** (not the source tree) for AC 7: it seeds
+  `bmp-peers.json` with one approval, restarts the hub and reconnects without asking.
+  Run it on any exe you are about to hand to a tester — the version string does not
+  distinguish builds, so this is the only way to catch a stale artifact. Pass
+  `-Exe <path>`; output lands in `e2e/work-*/`.
 
 ---
 
