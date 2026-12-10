@@ -607,10 +607,32 @@ async fn hub_async(
     if recording {
         println!("  recording    : {} (nothing is played)", path_text(&record));
     }
-    let announced = !no_announce && announce(&hub.config().name, hub.port(), &hub.fingerprint());
-    if no_announce {
+    let announced = if no_announce {
         println!("  mDNS         : skipped (--no-announce)");
-    }
+        false
+    } else {
+        // Live responder so a phone browsing after startup still finds the hub;
+        // the one-shot announce only reaches a browser that is already listening.
+        let name = hub.config().name.clone();
+        let info = hub_info(&name, VERSION, &hub.fingerprint(), hub.port());
+        match bmp_networking::discovery::bind_mdns_socket_on(local_ip()) {
+            Ok(sock) => {
+                println!(
+                    "  mDNS         : announcing \"{name}\" on {} (answers browse queries)",
+                    bmp_common::MDNS_SERVICE_TYPE
+                );
+                tokio::spawn(bmp_networking::discovery::run_responder(
+                    Arc::new(sock),
+                    name,
+                    info,
+                    local_ip().unwrap_or(Ipv4Addr::LOCALHOST),
+                    stop.clone(),
+                ));
+                true
+            }
+            Err(_) => announce(&name, hub.port(), &hub.fingerprint()),
+        }
+    };
     println!("  Ctrl+C stops it");
 
     // The interactive half: a phone shows up, the operator types `a 1`.

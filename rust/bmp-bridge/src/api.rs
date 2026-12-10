@@ -688,7 +688,29 @@ pub async fn start_hub(cfg: HubStartDto) -> Result<HubStateDto, String> {
             recorded_ms.clone(),
         )));
     }
-    let announced = cfg.announce && announce(&hub.config().name, hub.port(), &hub.fingerprint());
+    let announced = if cfg.announce {
+        // A phone browsing after startup needs a live responder, not the one-shot
+        // announce: it sends a query and waits, and nothing would answer. Bind 5353
+        // on the LAN adapter and reply; fall back to the one-shot announce if the
+        // port can't be taken (Bonjour holds it, or no permission).
+        let name = hub.config().name.clone();
+        let info = bmp_networking::hub_info(&name, VERSION, &hub.fingerprint(), hub.port());
+        match bmp_networking::discovery::bind_mdns_socket_on(local_ip()) {
+            Ok(sock) => {
+                tasks.push(tokio::spawn(bmp_networking::discovery::run_responder(
+                    Arc::new(sock),
+                    name,
+                    info,
+                    local_ip().unwrap_or(std::net::Ipv4Addr::LOCALHOST),
+                    stop.clone(),
+                )));
+                true
+            }
+            Err(_) => announce(&name, hub.port(), &hub.fingerprint()),
+        }
+    } else {
+        false
+    };
 
     let hr = HubRuntime {
         hub,

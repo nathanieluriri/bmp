@@ -393,6 +393,18 @@ pub fn hubs_from_message(msg: &Message, src_ip: Option<Ipv4Addr>) -> Vec<Discove
 /// (Avahi, Bonjour, and BMP). On Windows `SO_REUSEADDR` behaves like BSD
 /// `SO_REUSEADDR`; the multicast join is what actually matters there.
 pub fn bind_mdns_socket() -> BmpResult<tokio::net::UdpSocket> {
+    bind_mdns_socket_on(None)
+}
+
+/// Same as [`bind_mdns_socket`], but joins the multicast group on a specific
+/// interface address. A multi-homed machine (Wi-Fi plus VPN/vEthernet) otherwise
+/// joins on whatever the kernel picks, which is often not the LAN the phone is on
+/// and the hub then hears no queries.
+///
+/// `iface` of `None` keeps the old `INADDR_ANY` join. If the interface join is
+/// refused we retry on `INADDR_ANY` so discovery degrades to the previous
+/// behaviour rather than failing outright.
+pub fn bind_mdns_socket_on(iface: Option<Ipv4Addr>) -> BmpResult<tokio::net::UdpSocket> {
     use socket2::{Domain, Protocol, SockAddr, Socket, Type};
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_reuse_address(true)?;
@@ -400,9 +412,78 @@ pub fn bind_mdns_socket() -> BmpResult<tokio::net::UdpSocket> {
         Ipv4Addr::UNSPECIFIED,
         MDNS_PORT,
     ))))?;
-    s.join_multicast_v4(&MDNS_GROUP_V4, &Ipv4Addr::UNSPECIFIED)?;
+    match iface {
+        Some(iface) if iface != Ipv4Addr::UNSPECIFIED => {
+            if s.join_multicast_v4(&MDNS_GROUP_V4, &iface).is_err() {
+                s.join_multicast_v4(&MDNS_GROUP_V4, &Ipv4Addr::UNSPECIFIED)?;
+            }
+        }
+        _ => {
+            s.join_multicast_v4(&MDNS_GROUP_V4, &Ipv4Addr::UNSPECIFIED)?;
+        }
+    }
     s.set_nonblocking(true)?;
     tokio::net::UdpSocket::from_std(s.into()).map_err(BmpError::Io)
+}
+
+/// Whether an inbound mDNS message is a browse query this hub should answer:
+/// a request (the QR bit clear, so not an answer we looped back ourselves) for
+/// the BMP service type.
+pub fn is_bmp_query(msg: &Message) -> bool {
+    let service = MDNS_SERVICE_TYPE.trim_end_matches('.');
+    !msg.response && msg.queries.iter().any(|q| q == service)
+}
+
+/// The hub side of discovery: keep a fresh announcement on the wire and answer
+/// browse queries, so a phone that opens "Find PCs" any time after the hub
+/// started still sees it.
+///
+/// The one-shot `announce()` cannot work for a late browser — mDNS is not
+/// store-and-forward, so a query sent seconds after startup gets no reply. This
+/// task listens on 5353 and unicasts the full announcement back to each querier
+/// (survives client isolation better than hoping it catches a multicast),
+/// re-announces to the group every `period` for browsers that did not query,
+/// and returns once `stop` is set. Best-effort like the announcer: send and
+/// parse errors are ignored, never fatal to the hub.
+pub async fn run_responder(
+    sock: std::sync::Arc<tokio::net::UdpSocket>,
+    instance: String,
+    info: HubInfo,
+    ip: Ipv4Addr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::Ordering;
+    use tokio::time::{Duration, Instant};
+
+    let announce = build_announce(&instance, &info, ip);
+    let group = SocketAddr::from((MDNS_GROUP_V4, MDNS_PORT));
+    let mut buf = [0u8; 1024];
+    let period = Duration::from_secs(30);
+    let mut next = Instant::now();
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let now = Instant::now();
+        if now >= next {
+            let _ = sock.send_to(&announce, group).await;
+            next = now + period;
+        }
+        let wait = next.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(wait, sock.recv_from(&mut buf)).await {
+            Ok(Ok((n, from))) => {
+                if n <= 12 {
+                    continue;
+                }
+                let Ok(msg) = parse(&buf[..n]) else { continue };
+                if is_bmp_query(&msg) {
+                    let _ = sock.send_to(&announce, from).await;
+                }
+            }
+            Ok(Err(_)) => return, // socket gone
+            Err(_) => {}          // re-announce deadline reached
+        }
+    }
 }
 
 /// A hub's self-description for the TXT records.
@@ -556,5 +637,20 @@ mod tests {
         let m = parse(&bytes).unwrap();
         let ptr = m.records.iter().find(|r| r.rtype == TYPE_PTR).unwrap();
         assert_eq!(ptr.ttl, 0, "a goodbye must have a zero TTL");
+    }
+
+    #[test]
+    fn a_browse_query_is_the_only_thing_the_responder_answers() {
+        // The phone's browse sends a PTR query: that is what we must reply to.
+        let q = parse(&build_query()).unwrap();
+        assert!(is_bmp_query(&q), "a PTR query for the bmp service is answered");
+        // An announcement (a response) must not trigger a reply — otherwise the
+        // hub answers its own loopback and every peer on the chatty 5353 port.
+        let a = parse(&build_announce("PC", &hub(), Ipv4Addr::new(192, 0, 2, 1))).unwrap();
+        assert!(!is_bmp_query(&a), "responses are not queries");
+        // A query for some other service is not ours.
+        let mut other = q.clone();
+        other.queries = vec!["_http._tcp.local".to_string()];
+        assert!(!is_bmp_query(&other), "we only answer the bmp service");
     }
 }
