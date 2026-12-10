@@ -298,8 +298,10 @@ impl Slot {
         }
         // Holes in the sender's own numbering: what its newest sequence number implies
         // was sent, minus what actually opened here. Measured where the loss happened,
-        // not where it was hoped for.
-        let expected = self.last_seq.map(|s| s + 1).unwrap_or(0);
+        // not where it was hoped for. The counters are 1-based on purpose, so the newest
+        // number *is* the count of packets that left the phone; adding one here would
+        // report a loss on every healthy link, including a loopback.
+        let expected = self.last_seq.unwrap_or(0);
         let loss_bp = if expected > 0 {
             let lost = expected.saturating_sub(self.audio_packets);
             ((lost * 10_000) / expected).min(u64::from(u16::MAX)) as u16
