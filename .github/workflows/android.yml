@@ -153,13 +153,25 @@ jobs:
           echo "DT_NEEDED: $(printf '%s ' ${NEEDED})"
 
           UNDEF="$("${READELF}" --dyn-syms "${SO}" | awk '$7 == "UND" && $8 != "" {print $8}' | sort -u)"
-          CPP="$(printf '%s\n' "${UNDEF}" | grep -E '^(__cxa_|__gxx_|_Z)' || true)"
+
+          # Imports the Android linker cannot satisfy. bionic's libc really does export
+          # __cxa_atexit and __cxa_finalize -- readelf records that ownership as a
+          # version tag, which is why the broken build listed them as
+          # __cxa_atexit@LIBC -- so a versioned __cxa_* is not a C++ runtime import.
+          # Everything else in the Itanium ABI (unversioned __cxa_*, __gxx_personality_*,
+          # mangled _Z* for operator new/delete, vtables, typeinfo) exists only in
+          # libc++_shared.so, which the APK does not carry: that is what makes dlopen
+          # fail with "cannot locate symbol __cxa_pure_virtual".
+          CPP="$(printf '%s\n' "${UNDEF}" | grep -E '^(__cxa_|__gxx_|_Z)' \
+                 | grep -vE '@LIBC' | grep -vE '^__cxa_(atexit|finalize)$' || true)"
           if [ -n "${CPP}" ]; then
-            echo "::error::libbmp_bridge.so imports $(printf '%s\n' "${CPP}" | grep -c .) C++ runtime symbols but the APK ships no C++ runtime - the sender will fail to start on the phone. The bridge must be built with --no-default-features *and* bmp-audio-engine must not get its `device` feature through the workspace entry in Cargo.toml (a member-level default-features = false is ignored on edition 2021)."
+            echo "::error::libbmp_bridge.so imports $(printf '%s\n' "${CPP}" | grep -c .) symbols only libc++_shared.so provides, and the APK ships no C++ runtime - the sender installs and then dies at dlopen. Keep bmp-audio-engine's device feature off for this target: the workspace entry in Cargo.toml is what actually disables it (a member-level default-features = false is ignored on edition 2021) and the cargo step must also pass --no-default-features."
             printf '%s\n' "${CPP}" | sed 's/^/    /'
             exit 1
           fi
-          for bad in libOpenSLES.so libaaudio.so libc++_shared.so liboboe.so; do
+          # A sender must not link an output-device backend at all: cpal's Android path
+          # is oboe (C++), and libOpenSLES/libaaudio only come from there.
+          for bad in libOpenSLES.so libaaudio.so libc++_shared.so libc++abi.so liboboe.so libstdc++.so; do
             if printf '%s\n' "${NEEDED}" | grep -qx "${bad}"; then
               echo "::error::libbmp_bridge.so links ${bad}. A sender captures audio in Kotlin and must never open an output device."; exit 1
             fi
