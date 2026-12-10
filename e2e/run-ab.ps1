@@ -56,11 +56,21 @@ function Invoke-Case {
     try { $hub.StandardInput.WriteLine('a 1'); $hub.StandardInput.Flush() } catch { Write-Output "stdin write failed: $_" }
   }
 
-  $hubExited = $hub.WaitForExit(($HubSeconds + 40) * 1000)
+  # The hub blocks on redirected stdin, so it never exits on its own: let its
+  # --seconds window finish, then quit it so we get its real exit code (hub --record
+  # exits non-zero when the recording is silent, which is the verdict we want).
+  $deadline = (Get-Date).AddSeconds($HubSeconds + 8)
+  while (-not $hub.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+  if (-not $hub.HasExited) {
+    try { $hub.StandardInput.WriteLine('q'); $hub.StandardInput.Close() } catch { }
+    $null = $hub.WaitForExit(15000)
+  }
+  $hubExited = $hub.HasExited
   $srcExited = $src.WaitForExit(40000)
-  if (-not $hubExited) { Write-Output 'RESULT: hub did not exit in time; killing'; try { $hub.Kill() } catch { } }
+  if (-not $hubExited) { Write-Output 'RESULT: hub would not quit; killing'; try { $hub.Kill() } catch { } }
   if (-not $srcExited) { Write-Output 'RESULT: source did not exit in time; killing'; try { $src.Kill() } catch { } }
 
+  try { Write-Output "hub exit code: $($hub.ExitCode)" } catch { Write-Output 'hub exit code: unavailable' }
   Write-Output '--- hub stdout ---'
   Write-Output $outTask.Result
   Write-Output '--- hub stderr ---'

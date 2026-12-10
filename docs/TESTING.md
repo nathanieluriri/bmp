@@ -405,6 +405,7 @@ the right samples come out the right side. That is strong evidence for criteria 
    | source state | `waiting for approval` | `live` |
    | hub `rx` | 2 pkts | 604 pkts |
    | hub verdict | `a source timed out; releasing its slot` + `FAIL: the recording is silent` | `source said goodbye` |
+   | hub exit code | **1** | **0** |
    | `reconnect.wav` | peak 0.000, 0 of 1 200 non-silent windows | peak 0.4176, 593 of 1 200 non-silent windows, 0 gaps, 440.04 Hz |
 
    So AC 7 is fixed in `main` and the repro is a stale artifact. Do **not** close the
