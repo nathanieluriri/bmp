@@ -1010,6 +1010,10 @@ struct SourceRuntime {
     task: Option<tokio::task::JoinHandle<()>>,
     hub: String,
     error: String,
+    /// Last snapshot that was read while the sender lock was free. `source_state`
+    /// serves this when a poll races `drive` holding the lock, so the SAS code and
+    /// state never blank out mid-handshake.
+    snap: Arc<Mutex<Option<SourceStateDto>>>,
 }
 
 fn source_slot() -> &'static Mutex<Option<SourceRuntime>> {
@@ -1063,6 +1067,7 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
         .map_err(err)?;
     let hub_label = format!("{}:{}", cfg.hub, port);
     let sender = Arc::new(tokio::sync::Mutex::new(sender));
+    let snap: Arc<Mutex<Option<SourceStateDto>>> = Arc::new(Mutex::new(None));
 
     // Publish the numbers pairing produced before the send task starts, so the
     // first UI poll already shows the SAS code the user has to compare.
@@ -1076,6 +1081,7 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
             task: None,
             hub: hub_label.clone(),
             error: String::new(),
+            snap: Arc::clone(&snap),
         })
     };
     dto.running = true;
@@ -1087,6 +1093,11 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
     let dropped = Arc::new(AtomicU64::new(0));
     let task = tokio::spawn(drive(Arc::clone(&sender), Arc::clone(&queue), Arc::clone(&stop)));
     dto.hub = hub_label.clone();
+    // Seed the cache so the very first poll after connect() already shows the code,
+    // even if it happens to race drive() holding the sender lock.
+    if let Ok(mut c) = snap.lock() {
+        *c = Some(dto.clone());
+    }
     *source_slot().lock().map_err(|_| "source state poisoned".to_string())? = Some(SourceRuntime {
         sender,
         queue,
@@ -1095,6 +1106,7 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
         task: Some(task),
         hub: hub_label,
         error: String::new(),
+        snap,
     });
     Ok(dto)
 }
@@ -1105,19 +1117,35 @@ async fn drive(
     queue: Arc<Mutex<VecDeque<f32>>>,
     stop: Arc<AtomicBool>,
 ) {
+    let need = BLOCK_FRAMES * STANDARD_CHANNELS as usize;
+    let mut last_ping = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let block: Vec<f32> = {
             let Ok(mut q) = queue.lock() else { break };
-            if q.len() < BLOCK_FRAMES * STANDARD_CHANNELS as usize {
+            if q.len() < need {
                 Vec::new()
             } else {
-                let need = BLOCK_FRAMES * STANDARD_CHANNELS as usize;
                 (0..need).map(|_| q.pop_front().unwrap_or(0.0)).collect()
             }
         };
-        if !block.is_empty() {
+        {
             let mut s = sender.lock().await;
-            let _ = s.send_pcm(&block).await;
+            if !s.is_live() {
+                // connect() may have stopped waiting before a human pressed Allow.
+                // Keep reading so a late `Ready` still puts us live instead of leaving
+                // the phone stuck on "waiting for approval" with nothing ever sent.
+                let _ = s.wait_for_ready().await;
+                last_ping = std::time::Instant::now();
+            } else if !block.is_empty() {
+                let _ = s.send_pcm(&block).await;
+                last_ping = std::time::Instant::now();
+            } else if last_ping.elapsed() >= Duration::from_secs(1) {
+                // Live but the user has not started capture yet. Send something or the
+                // hub's drop timer releases the slot mid-consent and the first audio
+                // datagrams land on a dead session.
+                let _ = s.keepalive().await;
+                last_ping = std::time::Instant::now();
+            }
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -1161,21 +1189,35 @@ pub fn source_state() -> SourceStateDto {
         })
         .unwrap_or(0);
     // The sender is behind an async lock; peeking it from a sync call would block,
-    // so the published snapshot is refreshed only when someone is already holding
-    // it. `try_lock` keeps this call non-blocking by construction.
-    let snap = src
-        .sender
-        .clone()
-        .try_lock()
-        .map(|s| state_dto(&s, src))
-        .unwrap_or_else(|_| SourceStateDto {
-            running: true,
-            hub: src.hub.clone(),
-            queue_ms,
-            dropped_frames: src.dropped_frames.load(Ordering::Relaxed),
-            error: src.error.clone(),
-            ..Default::default()
-        });
+    // so a poll that wins the lock refreshes the published snapshot and a poll that
+    // loses it serves the last good one (never a blank row that hides the code).
+    let snap = match src.sender.clone().try_lock() {
+        Ok(s) => {
+            let mut dto = state_dto(&s, src);
+            dto.queue_ms = queue_ms;
+            if let Ok(mut c) = src.snap.lock() {
+                *c = Some(dto.clone());
+            }
+            dto
+        }
+        Err(_) => src
+            .snap
+            .lock()
+            .ok()
+            .and_then(|c| (*c).clone())
+            .map(|mut d| {
+                d.queue_ms = queue_ms;
+                d
+            })
+            .unwrap_or_else(|| SourceStateDto {
+                running: true,
+                hub: src.hub.clone(),
+                queue_ms,
+                dropped_frames: src.dropped_frames.load(Ordering::Relaxed),
+                error: src.error.clone(),
+                ..Default::default()
+            }),
+    };
     drop(guard);
     snap
 }

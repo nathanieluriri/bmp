@@ -45,6 +45,12 @@ pub struct HubConfig {
     pub pending_ttl: Duration,
     /// Silence from a source for this long ends its session and frees the slot.
     pub drop_after: Duration,
+    /// Extra tolerance for a source that has been accepted but has not played a
+    /// single audio block yet. Starting a capture on Android needs a consent sheet
+    /// and an app picker, which easily outlasts [`Self::drop_after`]; without this
+    /// grace the hub released the slot mid-consent and the phone's first audio
+    /// arrived at a dead session (acceptance criterion 1/5).
+    pub startup_grace: Duration,
 }
 
 impl Default for HubConfig {
@@ -58,6 +64,7 @@ impl Default for HubConfig {
             require_pairing: true,
             pending_ttl: Duration::from_secs(60),
             drop_after: Duration::from_millis(SOURCE_STALE_MS * 4),
+            startup_grace: Duration::from_secs(20),
         }
     }
 }
@@ -925,7 +932,18 @@ impl Hub {
             let out: Vec<(u32, [u8; 8])> = inner
                 .slots
                 .iter()
-                .filter(|s| s.last_rx.elapsed() > self.cfg.drop_after)
+                .filter(|s| {
+                    // A source that has never streamed gets the longer startup
+                    // grace: it is waiting for a human to finish the capture-consent
+                    // flow, not dead. Once audio has flowed, the tight drop_after
+                    // applies so a genuinely lost Wi-Fi still frees the slot.
+                    let limit = if s.audio_packets == 0 {
+                        self.cfg.startup_grace
+                    } else {
+                        self.cfg.drop_after
+                    };
+                    s.last_rx.elapsed() > limit
+                })
                 .map(|s| (s.source_id, s.info.device_id))
                 .collect();
             inner

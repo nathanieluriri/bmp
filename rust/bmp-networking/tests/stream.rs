@@ -472,6 +472,7 @@ async fn a_silent_source_is_timed_out_and_can_come_back() {
     // otherwise the next reconnect is stuck behind a ghost.
     let cfg = HubConfig {
         drop_after: Duration::from_millis(200),
+        startup_grace: Duration::from_millis(200),
         ..auto(0)
     };
     let (hub, _eng) = spawn("stale", cfg).await;
@@ -513,6 +514,47 @@ async fn a_keepalive_keeps_the_hub_interested() {
     }
     assert_eq!(hub.peers().len(), 1, "pings must hold the slot open");
     assert!(hub.peer_for(PHONE).unwrap().packets > 1);
+}
+
+#[tokio::test]
+async fn an_accepted_source_that_has_not_streamed_yet_gets_a_startup_grace() {
+    // AC 1/5: the phone is paired and live, but the user is still working through
+    // the Android capture-consent sheet, so no audio has arrived. The hub must not
+    // release the slot inside drop_after, or the first datagrams land on a dead
+    // session. Once audio has actually flowed, the tight drop_after comes back.
+    let cfg = HubConfig {
+        drop_after: Duration::from_millis(200),
+        startup_grace: Duration::from_millis(1500),
+        ..auto(0)
+    };
+    let (hub, _eng) = spawn("grace", cfg).await;
+    let mut s = sender(hub.addr().unwrap(), "grace", Duration::from_secs(5)).await;
+    s.connect(&Identity::from_label("phone-grace"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    assert_eq!(hub.peers().len(), 1);
+
+    // Past drop_after but inside startup_grace: still held, waiting for consent.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        hub.peers().len(),
+        1,
+        "a never-streamed source must survive drop_after during consent: {:?}",
+        hub.peers(),
+    );
+
+    // Now it streams once, so going silent afterwards is a real loss and the tight
+    // drop_after applies again.
+    for b in &blocks(&tone(100, 500.0)) {
+        s.send_pcm(b).await.expect("send");
+    }
+    drop(s);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        hub.peers().is_empty() || hub.peer_for(PHONE).unwrap().stale,
+        "a source that streamed then went silent must still be reclaimed: {:?}",
+        hub.peers(),
+    );
 }
 
 #[tokio::test]
