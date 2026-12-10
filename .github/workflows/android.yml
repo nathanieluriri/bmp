@@ -98,10 +98,13 @@ jobs:
           # installs and then shows a startup error. Running it here makes a broken
           # cross-build fatal and keeps its output in the log; the Gradle task still
           # runs afterwards so the delivered wiring is exercised too.
-          # --no-default-features drops the engine's `device` feature: cpal's Android
+          # --no-default-features drops this build's `device` feature: cpal's Android
           # backend is oboe (C++, c++_shared STL), the APK carries no C++ runtime, and a
           # sender never opens an output device -- so building it in yields a
-          # libbmp_bridge.so that dlopen refuses to load on the phone.
+          # libbmp_bridge.so that dlopen refuses to load on the phone. This only has an
+          # effect while bmp-audio-engine's own defaults stay off, which is set on the
+          # workspace entry in Cargo.toml, not here (cargo ignores a member-level
+          # default-features = false on an inherited dependency before edition 2024).
           cargo build --release --locked --no-default-features --target aarch64-linux-android -p bmp-bridge
           SO="target/aarch64-linux-android/release/libbmp_bridge.so"
           test -f "$SO"
@@ -152,7 +155,7 @@ jobs:
           UNDEF="$("${READELF}" --dyn-syms "${SO}" | awk '$7 == "UND" && $8 != "" {print $8}' | sort -u)"
           CPP="$(printf '%s\n' "${UNDEF}" | grep -E '^(__cxa_|__gxx_|_Z)' || true)"
           if [ -n "${CPP}" ]; then
-            echo "::error::libbmp_bridge.so imports $(printf '%s\n' "${CPP}" | grep -c .) C++ runtime symbols but the APK ships no C++ runtime - the sender will fail to start on the phone. Build the bridge with --no-default-features (see rust/bmp-bridge/Cargo.toml)."
+            echo "::error::libbmp_bridge.so imports $(printf '%s\n' "${CPP}" | grep -c .) C++ runtime symbols but the APK ships no C++ runtime - the sender will fail to start on the phone. The bridge must be built with --no-default-features *and* bmp-audio-engine must not get its `device` feature through the workspace entry in Cargo.toml (a member-level default-features = false is ignored on edition 2021)."
             printf '%s\n' "${CPP}" | sed 's/^/    /'
             exit 1
           fi

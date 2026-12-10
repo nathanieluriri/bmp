@@ -7,11 +7,14 @@ description = "Wi-Fi transport, discovery, pairing state machine and codecs for 
 
 [dependencies]
 bmp-common.workspace = true
-# The transport only ever mixes and buffers (AudioEngine / SourceEndpoint), so it
-# must not inherit the engine's default `device` feature: Cargo unions features
-# across the build graph, and one inherited `device` would pull cpal -- and on
-# Android its C++ oboe backend -- into the sender's libbmp_bridge.so.
-bmp-audio-engine = { workspace = true, default-features = false }
+# The transport only ever mixes and buffers (AudioEngine / SourceEndpoint), so it must
+# not pull in output devices: Cargo unions features across the build graph, and one
+# `device` reaching the engine brings cpal -- and on Android its C++ oboe backend --
+# into the sender's libbmp_bridge.so. It stays off here through the workspace entry in
+# the root Cargo.toml; repeating `default-features = false` on this line would be
+# silently ignored, because a member cannot override an inherited dependency's defaults
+# before edition 2024.
+bmp-audio-engine = { workspace = true }
 tokio.workspace = true
 log.workspace = true
 rand.workspace = true

@@ -17,7 +17,16 @@ authors = ["BMP contributors"]
 
 [workspace.dependencies]
 bmp-common = { path = "rust/bmp-common" }
-bmp-audio-engine = { path = "rust/bmp-audio-engine" }
+# `default-features = false` belongs HERE, not on the members. This workspace is
+# edition 2021, and Cargo ignores a member's `default-features = false` on an
+# inherited dependency unless the workspace entry also disables them (the member
+# value only wins in edition 2024 / Rust 1.99+, rust-lang/cargo#11329) -- it is
+# silently ignored, not rejected. The engine's `default = ["device"]` therefore
+# reached the Android sender anyway, linking cpal's C++ oboe backend into
+# libbmp_bridge.so, which installed and then died at dlopen on the phone.
+# Consumers that really play audio ask for `device` explicitly: bmp-cli by feature,
+# bmp-bridge through its own `device` feature.
+bmp-audio-engine = { path = "rust/bmp-audio-engine", default-features = false }
 bmp-networking = { path = "rust/bmp-networking" }
 
 thiserror = "1"

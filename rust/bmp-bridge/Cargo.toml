@@ -15,8 +15,10 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [dependencies]
 bmp-common = { workspace = true }
-# `device` is opt-in here rather than inherited: see the [features] block.
-bmp-audio-engine = { workspace = true, default-features = false }
+# Output devices come only from this crate's `device` feature below; the engine's own
+# defaults are switched off at the workspace entry in the root Cargo.toml, which is the
+# only place Cargo honours that on edition 2021.
+bmp-audio-engine = { workspace = true }
 bmp-networking = { workspace = true }
 flutter_rust_bridge = "=2.13.0"
 tokio = { workspace = true }
@@ -29,6 +31,9 @@ log = { workspace = true }
 # compiled against the `c++_shared` STL -- and the APK ships no C++ runtime, so
 # the bridge imports `__cxa_pure_virtual` & co and fails to dlopen on the phone
 # before a single API call can be made.
+# Turning this off only works because the workspace entry for bmp-audio-engine
+# disables its default features too; a member-level `default-features = false`
+# would be ignored on this edition.
 device = ["bmp-audio-engine/device"]
 default = ["device"]
 
