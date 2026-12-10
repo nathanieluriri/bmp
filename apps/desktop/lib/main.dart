@@ -11,26 +11,82 @@ import 'hub_page.dart';
 
 /// The LAN IPv4 the phone should dial. The hub binds 0.0.0.0, so its own socket
 /// address (`0.0.0.0:48090`) is useless to type on the phone; this picks the
-/// site-local interface instead. Empty when none is found, and the UI then tells
-/// the user to enter the address manually.
+/// interface the OS would actually route out through, falling back to a real
+/// (non-virtual) site-local adapter. Empty when none is found, and the UI then
+/// tells the user to enter the address manually.
 Future<String> primaryLanIPv4() async {
+  // 1) Ask the OS which local address it would use to reach the internet. This
+  //    follows the default route, so it lands on the real Wi-Fi/LAN adapter even
+  //    when a hypervisor adapter also carries a 192.168.x address (the bug that
+  //    made the hub advertise 192.168.205.1 instead of the phone-reachable IP).
+  final viaRoute = await _defaultRouteIPv4();
+  if (viaRoute.isNotEmpty) return viaRoute;
+
+  // 2) No usable route: enumerate interfaces and skip the virtual ones.
   try {
     final ifaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
       includeLoopback: false,
     );
-    for (final i in ifaces) {
-      for (final a in i.addresses) {
-        if (_isSiteLocal(a.address)) return a.address;
-      }
-    }
-    for (final i in ifaces) {
-      for (final a in i.addresses) {
-        if (!a.isLoopback) return a.address;
-      }
-    }
+    return selectLanIPv4([
+      for (final i in ifaces)
+        (name: i.name, ips: [for (final a in i.addresses) a.address]),
+    ]);
   } catch (_) {
     // NetworkInterface.list can throw in a sandbox; the UI degrades gracefully.
+    return '';
+  }
+}
+
+/// The local address the OS would source outbound traffic from, without sending
+/// anything: binding a UDP socket and "connecting" it only selects a route.
+Future<String> _defaultRouteIPv4() async {
+  RawDatagramSocket? sock;
+  try {
+    sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+    sock.connect(InternetAddress('8.8.8.8'), 53);
+    final a = sock.address.address;
+    return a == '0.0.0.0' ? '' : a;
+  } catch (_) {
+    return '';
+  } finally {
+    sock?.close();
+  }
+}
+
+/// Adapter names that are almost never the phone-reachable LAN: hypervisors,
+/// tunnels and radios, which also hand out 192.168.x addresses and used to win
+/// the old "first site-local interface" scan.
+const List<String> _virtualAdapterHints = [
+  'vmware', 'vmnet', 'virtualbox', 'vbox', 'vethernet', 'hyper-v', 'hyperv',
+  'docker', 'wsl', 'tap', 'tun', 'loopback', 'loop', 'vpn', 'tailscale',
+  'hmon', 'hnet', 'bluetooth',
+];
+
+bool _looksVirtual(String name) {
+  final n = name.toLowerCase();
+  return _virtualAdapterHints.any(n.contains);
+}
+
+/// Pure chooser over (name, ips) pairs in interface order: prefer a real
+/// (non-virtual) site-local address, then any real address, then a site-local
+/// one from a virtual adapter as a last resort so the UI still shows something.
+String selectLanIPv4(List<({String name, List<String> ips})> ifaces) {
+  final real = ifaces.where((i) => !_looksVirtual(i.name)).toList();
+  for (final i in real) {
+    for (final ip in i.ips) {
+      if (_isSiteLocal(ip)) return ip;
+    }
+  }
+  for (final i in real) {
+    for (final ip in i.ips) {
+      if (ip.isNotEmpty && !ip.startsWith('127.')) return ip;
+    }
+  }
+  for (final i in ifaces) {
+    for (final ip in i.ips) {
+      if (_isSiteLocal(ip)) return ip;
+    }
   }
   return '';
 }
