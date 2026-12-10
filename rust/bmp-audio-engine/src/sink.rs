@@ -504,14 +504,14 @@ mod cpal_sink {
             let channels = default.channels();
             let rate = default.sample_rate().0;
             let buffer_size = if low_latency {
-                match &default.buffer_size {
+                match default.buffer_size() {
                     cpal::SupportedBufferSize::Range { min, max } => {
                         // ~5 ms of frames at the device rate, lifted to the device
                         // floor and capped at its ceiling so it stays supported.
                         let want = (rate / 200).max(1);
                         let chosen = want.max(*min).min(*max);
                         if chosen > 0 {
-                            cpal::BufferSize::Specific(chosen)
+                            cpal::BufferSize::Fixed(chosen)
                         } else {
                             cpal::BufferSize::Default
                         }
