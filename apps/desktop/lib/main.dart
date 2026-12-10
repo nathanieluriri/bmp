@@ -10,19 +10,10 @@ import 'package:path_provider/path_provider.dart';
 import 'hub_page.dart';
 
 /// The LAN IPv4 the phone should dial. The hub binds 0.0.0.0, so its own socket
-/// address (`0.0.0.0:48090`) is useless to type on the phone; this picks the
-/// interface the OS would actually route out through, falling back to a real
-/// (non-virtual) site-local adapter. Empty when none is found, and the UI then
+/// address (`0.0.0.0:48090`) is useless to type on the phone; this picks a real,
+/// non-virtual site-local adapter. Empty when none is found, and the UI then
 /// tells the user to enter the address manually.
 Future<String> primaryLanIPv4() async {
-  // 1) Ask the OS which local address it would use to reach the internet. This
-  //    follows the default route, so it lands on the real Wi-Fi/LAN adapter even
-  //    when a hypervisor adapter also carries a 192.168.x address (the bug that
-  //    made the hub advertise 192.168.205.1 instead of the phone-reachable IP).
-  final viaRoute = await _defaultRouteIPv4();
-  if (viaRoute.isNotEmpty) return viaRoute;
-
-  // 2) No usable route: enumerate interfaces and skip the virtual ones.
   try {
     final ifaces = await NetworkInterface.list(
       type: InternetAddressType.IPv4,
@@ -35,22 +26,6 @@ Future<String> primaryLanIPv4() async {
   } catch (_) {
     // NetworkInterface.list can throw in a sandbox; the UI degrades gracefully.
     return '';
-  }
-}
-
-/// The local address the OS would source outbound traffic from, without sending
-/// anything: binding a UDP socket and "connecting" it only selects a route.
-Future<String> _defaultRouteIPv4() async {
-  RawDatagramSocket? sock;
-  try {
-    sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-    sock.connect(InternetAddress('8.8.8.8'), 53);
-    final a = sock.address.address;
-    return a == '0.0.0.0' ? '' : a;
-  } catch (_) {
-    return '';
-  } finally {
-    sock?.close();
   }
 }
 
