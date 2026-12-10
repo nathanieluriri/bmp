@@ -415,6 +415,85 @@ the right samples come out the right side. That is strong evidence for criteria 
    dependency in the instructions, and put the commit and the exe's SHA-256 in
    `RUN-WINDOWS.txt` so a stale build is detectable before someone burns an hour on it.
 
+   Resolved: `windows.yml` gained a `cli-static` job that rebuilds libopus with
+   `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded` and links the exe with
+   `-C target-feature=+crt-static`, then asserts no redistributable DLL name survives in
+   the binary and runs `bmp-cli selftest` before uploading. Artifact
+   `bmp-cli-windows-shippable`: 2 608 128 B, SHA-256 `1CB988CE…BE6E`, zero
+   redistributable imports, verified here (`selftest` ALL CHECKS PASSED; the AC 7
+   reconnect gives `state: live`, hub exit 0, peak 0.418). It ships in `bmp-win/` as
+   `bmp-cli-shippable.exe`.
+
+9. **The APK installed cleanly and every control in the sender errored, because
+   `libbmp_bridge.so` could not be loaded on the phone.** The device said
+   `dlopen failed: cannot locate symbol "__cxa_pure_virtual" referenced by
+   ".../base.apk!/lib/arm64-v8a/libbmp_bridge.so"`, so `RustLib.init()` threw and the UI
+   fell back to "Bad state: flutter_rust_bridge has not been initialized". That included
+   *Find PCs* — "Nothing found" looked like a discovery or firewall failure and was not.
+   `bmp-bridge` asked for the engine's `device` feature and `bmp-networking` inherited it
+   from the engine's defaults; Cargo unions features across the build graph, so cpal was
+   compiled for `aarch64-linux-android`. cpal's Android backend is **oboe** — C++ against
+   the `c++_shared` STL — and the APK ships no C++ runtime. Reading the dynamic symbols of
+   the `.so` packaged inside the APK: 27 imports readelf listed as unsatisfied — 10 `__cxa_*`
+   (including `__cxa_pure_virtual`), 16 `_Z*` (`std::operator new`/`delete`, vtables and
+   typeinfo for `std::runtime_error` and `std::length_error`) and `__gxx_personality_v0`
+   — plus a `DT_NEEDED` on `libOpenSLES.so`. A sender captures audio through Kotlin
+   `AudioPlaybackCapture` and never opens an output device, so the backend was never
+   wanted in that binary.
+
+   The first fix (c70bc1f) was a **no-op**: it put `default-features = false` on the
+   member dependencies in `bmp-bridge/Cargo.toml` and `bmp-networking/Cargo.toml`, and CI
+   stayed red on the identical 27 imports while its own log showed `Compiling cpal v0.15.3`
+   inside the step that ran `--no-default-features`. Cargo ignores that flag here — the
+   book says a package-level `default-features = false` on an inherited dependency "may be
+   ignored or rejected unless the workspace dependency also disables default features",
+   and the override only works in edition 2024 / Rust 1.99+ (rust-lang/cargo#11329). This
+   workspace is edition 2021. Fixed for real in 53b139a by putting the flag on the
+   `[workspace.dependencies]` entry in the root `Cargo.toml`, where Cargo reads it; `device`
+   stays a feature of the bridge (on by default) so the desktop receiver and
+   `windows/CMakeLists.txt` keep their output devices, and `bmp-cli` still asks for
+   `features = ["device"]` explicitly. `Cargo.lock` confirms `bmp-audio-engine` is the only
+   edge into cpal, so cutting that edge removes all of them.
+
+   Re-measured on the fixed build (CI run 48494296420): `DT_NEEDED: libdl.so libm.so
+   libc.so` — no `libOpenSLES.so`, and the only remaining `__cxa_*` imports are
+   `__cxa_atexit@LIBC` and `__cxa_finalize@LIBC`, which bionic's own libc exports (the
+   `@LIBC` version tag is the linker naming the library that satisfies them). So the real
+   unsatisfiable count in the broken build was 25, not 27: 8 `__cxa_*`, 16 `_Z*`,
+   `__gxx_personality_v0`.
+
+   The lesson for finding 6's gate: it proved the `.so` was *present* and *aarch64*, which
+   is not the same as *loadable*, and a green gate said nothing about the startup error.
+   `android.yml` now reads the symbols of the `.so` **inside the APK** and fails if any
+   import only `libc++_shared.so` can satisfy, or a `libOpenSLES`/`libaaudio`/
+   `libc++_shared`/`libc++abi`/`liboboe`/`libstdc++` dependency, comes back. The gate
+   itself then produced a false positive on those two bionic symbols and was corrected in
+   bfc59af; it is now checked locally against both the real broken `.so` from the APK (25
+   imports, including `__cxa_pure_virtual`) and a stubbed clean symbol table (passes), so
+   it can neither stay silent on a bad build nor fail a good one. **Still not proven on
+   the phone** — needs the rebuilt APK installed.
+
+10. **`bmp-cli hub --seconds N` did not exit when nobody typed anything, and kept holding
+    its UDP port.** The symptom was the opposite of a hang: the hub window opened and
+    closed immediately, and the transcript showed why — `io error: Only one usage of each
+    socket address (os error 10048)`, exit code 1. Port 48090 was owned by a
+    `hub --seconds 4` from seven minutes earlier. `hub()` builds its own tokio runtime and
+    drops it, and dropping a multi-thread runtime joins its blocking pool; `control_loop`
+    was a `spawn_blocking` task parked in `stdin.lines()` until EOF, so the drop never
+    finished and `std::process::exit` was never reached — after printing
+    `--- hub stopped ---`. CI never caught it because a redirected stdin ends in EOF, which
+    is the one thing that lets `control_loop` return; only a console nobody types into
+    hangs. Measured with `ab/hub-exit-test.ps1` (a throwaway harness in the working
+    folder, not committed) on the same binary (`--seconds 3`): stdin
+    held open, still running 9 s later; stdin at EOF, gone in 3 s. Fixed in 78acef3 by
+    putting `control_loop` on a detached `std::thread`, with `rust/bmp-cli/tests/hub_stops.rs`
+    holding stdin open to cover it — that test was replayed against the pre-fix
+    `bmp-cli-shippable.exe` (`ab/hub-stop-selftest.ps1`) and fails there, so it is a real
+    regression test. Consequence for this round of testing: any hub left running from an
+    earlier attempt makes every later hub die on bind, so check
+    `Get-NetUDPEndpoint -LocalPort 48090` before reading a silent sender as a discovery
+    failure.
+
 ### Gate results (GitHub Actions, ubuntu-latest, Flutter 3.50.2 / Dart 3.14.2)
 
 | Gate | Expected | Measured |
