@@ -17,7 +17,9 @@ use bmp_audio_engine::{AudioEngine, SourceEndpoint};
 use bmp_common::{
     decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Header, Hello,
     Identity, MsgKind, PeerRecord, PeerStore, Reader, RejectReason, ReplayGuard, SendSeq, Session,
-    Stats, DEFAULT_PORT, FRAMES_PER_PACKET, SOURCE_STALE_MS, STANDARD_CHANNELS,
+    Stats, Status, Writer, CAP_STATUS, DEFAULT_PORT, FRAMES_PER_PACKET, HEALTH_DEGRADED,
+    HEALTH_GOOD, HEALTH_STARVING, HEALTH_UNKNOWN, SOURCE_STALE_MS, STANDARD_CHANNELS,
+    STATUS_APPROVED, STATUS_AUDIO_RECENT, STATUS_MUTED, STATUS_PAUSED, STATUS_PENDING,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -237,9 +239,113 @@ struct Slot {
     auth_failures: u64,
     last_seq: Option<u64>,
     stats: Option<Stats>,
+    /// What this peer advertised at `Hello`. A heartbeat is only worth sealing for a
+    /// peer that can read it.
+    caps: u32,
+    /// Carried in each heartbeat, and moved only by a change the phone must not miss.
+    rev: u32,
+    /// The flags `rev` counted for, so a repeat costs nothing and news moves the number.
+    flags_sent: u16,
+    /// When audio last decoded here, and the sender timestamp on that packet. The timestamp
+    /// is echoed back so the sender can measure how stale our view of its audio is using
+    /// its own clock, which is the only clock both sides of that number agree on.
+    last_audio: Option<Instant>,
+    last_audio_ts: Option<u64>,
+    /// When we last spoke, so the repeat interval survives a slot doing anything else.
+    last_status: Option<Instant>,
 }
 
+/// How often a hub re-states itself to each source.
+///
+/// Half a second is well inside the two seconds after which a phone is allowed to doubt
+/// the link, so a healthy session can never look dead from a missing heartbeat.
+const STATUS_REPEAT: Duration = Duration::from_millis(500);
+
 impl Slot {
+    /// Seal the heartbeat that tells this phone what the PC actually sees.
+    ///
+    /// Every field is the hub's own observation rather than the phone's report, because
+    /// the whole point is that the two can disagree and each screen has to show what its
+    /// own side knows.
+    fn heartbeat(
+        &mut self,
+        ep: Option<&SourceEndpoint>,
+        drop_after: Duration,
+    ) -> Option<Vec<u8>> {
+        let audio_age_ms = match self.last_audio {
+            Some(t) => (t.elapsed().as_millis() as u64).min(u64::from(u32::MAX)) as u32,
+            None => u32::MAX,
+        };
+        let mut flags = if self.accepted {
+            STATUS_APPROVED
+        } else {
+            STATUS_PENDING
+        };
+        if let Some(ep) = ep {
+            if ep.handle.muted() {
+                flags |= STATUS_MUTED;
+            }
+            if !ep.handle.streaming() {
+                flags |= STATUS_PAUSED;
+            }
+        }
+        if self
+            .last_audio
+            .map(|t| t.elapsed() < drop_after)
+            .unwrap_or(false)
+        {
+            flags |= STATUS_AUDIO_RECENT;
+        }
+        // Holes in the sender's own numbering: what its newest sequence number implies
+        // was sent, minus what actually opened here. Measured where the loss happened,
+        // not where it was hoped for.
+        let expected = self.last_seq.map(|s| s + 1).unwrap_or(0);
+        let loss_bp = if expected > 0 {
+            let lost = expected.saturating_sub(self.audio_packets);
+            ((lost * 10_000) / expected).min(u64::from(u16::MAX)) as u16
+        } else {
+            0
+        };
+        let health = if !self.accepted {
+            HEALTH_UNKNOWN
+        } else if audio_age_ms <= 750 {
+            HEALTH_GOOD
+        } else if audio_age_ms <= 3_000 {
+            HEALTH_DEGRADED
+        } else {
+            HEALTH_STARVING
+        };
+        if flags != self.flags_sent {
+            self.rev += 1;
+            self.flags_sent = flags;
+        }
+        let st = Status {
+            rev: self.rev,
+            flags,
+            audio_age_ms,
+            loss_bp,
+            depth_ms: ep
+                .map(|e| e.handle.depth_ms().min(u64::from(u16::MAX)) as u16)
+                .unwrap_or(0),
+            echo_us: self.last_audio_ts.unwrap_or(0),
+            health,
+        };
+        let mut w = Writer::new();
+        st.write(&mut w);
+        let seq = self.send.next_control();
+        let packet = seal_control(
+            &self.session,
+            MsgKind::Status,
+            self.stream_id,
+            seq,
+            &w.finish(),
+        )
+        .inspect_err(|e| log::warn!("bmp hub: cannot seal a status: {e}"))
+        .ok()?;
+        self.last_status = Some(Instant::now());
+        Some(packet)
+    }
+
     /// Seal the `Goodbye` that ends this session, carrying why.
     ///
     /// Every removal has to say something. A phone that only notices the slot is gone
@@ -307,6 +413,8 @@ struct Candidate {
     created: Instant,
     guard: ReplayGuard,
     send: SendSeq,
+    /// What the peer advertised, carried forward when it becomes a slot.
+    caps: u32,
 }
 
 /// Per-source-address `Hello` rate limiting.
@@ -742,6 +850,7 @@ impl Hub {
             created: Instant::now(),
             guard: ReplayGuard::for_pc(),
             send: SendSeq::for_hub(),
+            caps: hello.capabilities,
         };
 
         // Store the candidate *before* acking: the source derives its keys from
@@ -922,6 +1031,11 @@ impl Hub {
                         // Unapproved or mis-routed: no audio reaches the speakers.
                         return;
                     }
+                    // Freshness and the echoed timestamp come off the newest packet that
+                    // reached the playout path, so a heartbeat cannot report a stream this
+                    // hub is throwing away.
+                    slot.last_audio = Some(Instant::now());
+                    slot.last_audio_ts = Some(h.ts_us);
                     let n = FRAMES_PER_PACKET * STANDARD_CHANNELS as usize;
                     let mut pcm = vec![0.0f32; n];
                     match slot.decoder.decode(&payload, &mut pcm) {
@@ -1031,6 +1145,7 @@ impl Hub {
             created: _,
             guard,
             send,
+            caps,
         } = inner.candidates.remove(at);
         let dev = info.device_id;
         let name = info.name.clone();
@@ -1096,6 +1211,12 @@ impl Hub {
             stats: None,
             guard,
             send,
+            caps,
+            rev: 0,
+            flags_sent: 0,
+            last_audio: None,
+            last_audio_ts: None,
+            last_status: None,
         };
 
         inner.slots.retain(|s| s.info.device_id != dev);
@@ -1227,10 +1348,29 @@ impl Hub {
     }
 
     fn on_tick(&self) {
-        let expired: Vec<(u32, [u8; 8], Option<Vec<u8>>, PeerKey)> = {
+        let (expired, beats) = {
             let Ok(mut inner) = self.inner.lock() else {
                 return;
             };
+            // Speak before judging anyone dead. The phone is entitled to hear that the hub
+            // still plays it before it starts doubting its own link, and a slot about to
+            // be timed out says so with a goodbye underneath the same key.
+            let beats: Vec<(SocketAddr, Vec<u8>)> = inner
+                .slots
+                .iter_mut()
+                .filter(|s| s.caps & CAP_STATUS != 0)
+                .filter(|s| {
+                    s.last_status
+                        .map(|t| t.elapsed() >= STATUS_REPEAT)
+                        .unwrap_or(true)
+                })
+                .filter_map(|s| {
+                    let ep = self.sink.endpoint(s.source_id);
+                    let addr = s.key.addr;
+                    s.heartbeat(ep.as_ref(), self.cfg.drop_after)
+                        .map(|p| (addr, p))
+                })
+                .collect();
             let out: Vec<(u32, [u8; 8], Option<Vec<u8>>, PeerKey)> = inner
                 .slots
                 .iter_mut()
@@ -1270,8 +1410,11 @@ impl Hub {
             inner
                 .candidates
                 .retain(|c| c.created.elapsed() < self.cfg.candidate_ttl);
-            out
+            (out, beats)
         };
+        for (addr, packet) in beats {
+            self.send(packet, addr);
+        }
         for (id, dev, goodbye, key) in expired {
             log::info!("bmp hub: a source timed out; releasing its slot");
             if let Some(p) = goodbye {

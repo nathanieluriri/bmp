@@ -1056,6 +1056,21 @@ fn source_slot() -> &'static Mutex<Option<SourceRuntime>> {
 const QUEUE_SAMPLES: usize = STANDARD_SAMPLE_RATE as usize * 4 * STANDARD_CHANNELS as usize;
 const BLOCK_FRAMES: usize = bmp_common::FRAMES_PER_PACKET as usize;
 
+/// How long to keep a session the hub has stopped speaking about before pairing again.
+///
+/// The sender can only stop *claiming* a stream: two seconds of silence turns `Live` into
+/// `Reconnecting`, which is honest but not a repair. Repairing needs the identity, which a
+/// [`Sender`] deliberately does not own, so the task that made the first handshake makes
+/// the next one.
+const REPAIR_AFTER: Duration = Duration::from_secs(6);
+
+/// First gap between repair handshakes, and the ceiling that gap doubles towards.
+///
+/// A hub that is switched off for the night must not be polled every second by every phone
+/// that used to stream to it, but a phone that walks back into range should be useful soon.
+const REPAIR_GAP_FIRST: Duration = Duration::from_secs(1);
+const REPAIR_GAP_MAX: Duration = Duration::from_secs(20);
+
 /// Pair with a hub and start the sender task.
 ///
 /// Pairing is deliberately *not* awaited to completion here beyond
@@ -1090,7 +1105,8 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
 
     // No key file on this side: the label is expected to be the phone's own stored
     // random secret (see `identity_for`), which the hub memorises as its device key.
-    let id = identity_for(&cfg.identity, None);
+    // Shared with `drive`, because only the task that can re-handshake may hold it.
+    let id = Arc::new(identity_for(&cfg.identity, None));
     let state = sender
         .connect(&id, id.device_id(), None)
         .await
@@ -1123,6 +1139,7 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
     let dropped = Arc::new(AtomicU64::new(0));
     let task = tokio::spawn(drive(
         Arc::clone(&sender),
+        Arc::clone(&id),
         Arc::clone(&queue),
         Arc::clone(&stop),
         Arc::clone(&dropped),
@@ -1156,6 +1173,7 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
 /// of echo plus drop-crackle (acceptance criteria 1/4/5).
 async fn drive(
     sender: Arc<tokio::sync::Mutex<Sender>>,
+    id: Arc<Identity>,
     queue: Arc<Mutex<VecDeque<f32>>>,
     stop: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
@@ -1170,6 +1188,12 @@ async fn drive(
     // the hub pulled for low latency.
     let clock = tokio::time::Instant::now();
     let mut sent_blocks: u64 = 0;
+    // The repair ladder's own clock: when the sender stopped believing the stream, when we
+    // last tried to do something about it, and how long to leave between tries. All three
+    // only matter while the doubt is continuous, so a link that recovers clears them.
+    let mut doubt: Option<tokio::time::Instant> = None;
+    let mut last_try: Option<tokio::time::Instant> = None;
+    let mut gap = REPAIR_GAP_FIRST;
     while !stop.load(Ordering::Relaxed) {
         // How many blocks should already be on the wire if we were keeping pace.
         let due = clock.elapsed().as_millis() as u64 / block_ms;
@@ -1222,6 +1246,43 @@ async fn drive(
         {
             let mut s = sender.lock().await;
             s.pump(Duration::ZERO).await;
+            let state = s.state();
+            // The last rung. Past `REPAIR_AFTER` with no answer there is nothing left to
+            // wait for: the session key, the stream id and the negotiated codec all died
+            // with the silence, so the only way back is a handshake and the hub decides
+            // afterwards whether that needs another press of Allow.
+            if matches!(state, SenderState::Reconnecting | SenderState::Lost) {
+                let since = doubt.unwrap_or_else(tokio::time::Instant::now);
+                doubt = Some(since);
+                let retry_now = last_try.map(|t| t.elapsed() >= gap).unwrap_or(true);
+                if since.elapsed() >= REPAIR_AFTER && retry_now {
+                    last_try = Some(tokio::time::Instant::now());
+                    s.forget();
+                    match s.connect(&id, id.device_id(), None).await {
+                        Ok(_) => {
+                            let waited = since.elapsed().as_secs();
+                            log::info!("bmp source: paired again after {waited} s of silence");
+                            doubt = None;
+                            gap = REPAIR_GAP_FIRST;
+                            // Anything captured during the outage is late by exactly the
+                            // length of the outage, so it is thrown away rather than played,
+                            // and the pace anchor restarts from now instead of catching up.
+                            if let Ok(mut q) = queue.lock() {
+                                dropped.fetch_add(q.len() as u64, Ordering::Relaxed);
+                                q.clear();
+                            }
+                            sent_blocks = clock.elapsed().as_millis() as u64 / block_ms;
+                        }
+                        Err(e) => {
+                            log::warn!("bmp source: the repair handshake failed: {e}");
+                            gap = (gap * 2).min(REPAIR_GAP_MAX);
+                        }
+                    }
+                }
+            } else {
+                doubt = None;
+                gap = REPAIR_GAP_FIRST;
+            }
         }
         tokio::time::sleep(tick).await;
     }

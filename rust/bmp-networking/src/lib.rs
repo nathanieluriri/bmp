@@ -47,6 +47,7 @@ pub use transport::{PeerKey, UdpLink};
 pub const CAPABILITIES: u32 = bmp_common::CAP_PCM_S16
     | bmp_common::CAP_ENCRYPTION
     | bmp_common::CAP_SEQ_NAMESPACE
+    | bmp_common::CAP_STATUS
     | if cfg!(feature = "opus") {
         bmp_common::CAP_OPUS
     } else {

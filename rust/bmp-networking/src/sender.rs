@@ -16,8 +16,9 @@ use crate::pairing::{read_reject, seal_control, source_finish, source_hello};
 use crate::transport::UdpLink;
 use bmp_common::{
     decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Hello, Identity,
-    MsgKind, PeerRecord, Reader, Ready, RejectReason, ReplayGuard, SendSeq, Session, Stats, Writer,
-    CAP_SEQ_NAMESPACE, FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS, STANDARD_SAMPLE_RATE,
+    MsgKind, PeerRecord, Reader, Ready, RejectReason, ReplayGuard, SendSeq, Session, Stats, Status,
+    Writer, CAP_SEQ_NAMESPACE, CAP_STATUS, FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS,
+    STANDARD_SAMPLE_RATE,
 };
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -52,12 +53,18 @@ enum HubMsg {
     Ended(EndReason),
     /// The hub refused this pairing.
     Refused(RejectReason),
+    /// The hub restated what it sees. Applied here and passed on as nothing, because a
+    /// heartbeat is not the message anyone was waiting for.
+    Status(Status),
 }
 
 impl HubMsg {
     /// Does this end the wait, as opposed to being noise to keep reading past?
+    ///
+    /// `Status` is deliberately not final: it arrives twice a second for the life of the
+    /// session, and the answer a caller is waiting for may be the datagram behind it.
     fn is_final(&self) -> bool {
-        !matches!(self, HubMsg::Ignored)
+        matches!(self, HubMsg::Ready(_) | HubMsg::Ended(_) | HubMsg::Refused(_))
     }
 }
 
@@ -155,6 +162,18 @@ pub struct SenderStats {
     pub since_secs: u64,
     /// Why the session ended, when the hub told us. `Unknown` while it is running.
     pub end_reason: EndReason,
+    /// How stale the newest audio the hub answered with was, measured on this phone's own
+    /// clock. `0` until a heartbeat echoes one back. It includes the hub's repeat interval,
+    /// so it is an upper bound on the trip, not a round trip time.
+    pub echo_age_us: u64,
+    /// Loss the hub counted on this uplink, in basis points, from its own last heartbeat.
+    pub loss_bp: u16,
+    /// How much audio the hub is holding for playout, in ms.
+    pub depth_ms: u16,
+    /// ms since the hub last decoded our audio, as the hub measured it.
+    pub audio_age_ms: u32,
+    /// The heartbeat's revision, so a caller can tell a new statement from a repeat.
+    pub hub_rev: u32,
 }
 
 /// A connected (or connecting) source.
@@ -181,6 +200,8 @@ pub struct Sender {
     last_ping: Instant,
     /// When we last heard anything at all from the hub.
     last_rx: Option<Instant>,
+    /// The hub's latest heartbeat, for the screens to show what the PC sees.
+    status: Option<Status>,
 }
 
 impl Sender {
@@ -199,6 +220,7 @@ impl Sender {
             last_confirm: None,
             last_ping: Instant::now(),
             last_rx: None,
+            status: None,
         }
     }
 
@@ -249,6 +271,12 @@ impl Sender {
     /// is the case the UI must not report as success.
     pub fn hub_age(&self) -> Option<Duration> {
         self.last_rx.map(|t| t.elapsed())
+    }
+
+    /// The hub's latest heartbeat, once one has arrived. `None` means the PC has said
+    /// nothing about this session since the handshake, which is itself the answer.
+    pub fn hub_status(&self) -> Option<Status> {
+        self.status
     }
 
     /// Pair, prove key possession, and wait for the hub's `Ready`.
@@ -410,6 +438,7 @@ impl Sender {
                 out = self.settle(out, hit);
             }
         }
+        self.note_silence();
         self.stats.state.clone()
     }
 
@@ -427,8 +456,74 @@ impl Sender {
                     HubMsg::Ignored
                 }
             },
+            HubMsg::Status(st) => {
+                self.apply_status(st);
+                seen
+            }
             other => other,
         }
+    }
+
+    /// Believe the hub about our own session.
+    ///
+    /// A heartbeat is sealed under the session key, so unlike a plaintext `Reject` it is a
+    /// verdict rather than a rumour. What the PC says about whether it is playing us is the
+    /// only thing this screen is allowed to report as streaming.
+    fn apply_status(&mut self, st: Status) {
+        self.status = Some(st);
+        self.stats.hub_rev = st.rev;
+        self.stats.loss_bp = st.loss_bp;
+        self.stats.depth_ms = st.depth_ms;
+        self.stats.audio_age_ms = st.audio_age_ms;
+        if st.echo_us > 0 {
+            // Both stamps come from this one clock, so the difference needs no trust in the
+            // hub's time. A wall-clock step can only make it nonsense in one direction, so
+            // the ceiling keeps a bad sample off the screen rather than hiding one.
+            self.stats.echo_age_us = now_us().saturating_sub(st.echo_us).min(60_000_000);
+        }
+        let state = self.stats.state.clone();
+        match (state, st.approved()) {
+            // The hub is answering, so whatever we inferred from the silence was wrong.
+            (SenderState::Reconnecting | SenderState::Lost, true) => {
+                log::info!("bmp source: the hub is answering again");
+                self.stats.state = SenderState::Live;
+            }
+            // It says it is not playing us, so we may not keep claiming that it is. Not
+            // `Live` from a heartbeat either: only a `Ready` carries the stream id and the
+            // codec the encoder needs, and the repeat confirm brings that back.
+            (SenderState::Live, false) => {
+                log::warn!("bmp source: the hub says it is not playing us");
+                self.stats.state = SenderState::AwaitingHub;
+            }
+            _ => {}
+        }
+    }
+
+    /// Stop claiming a stream the hub has stopped confirming.
+    ///
+    /// Only a hub that *promised* heartbeats can be missed when it goes quiet. A PC that
+    /// never promised any says nothing at all while a session runs, and calling that a
+    /// dropout would make this phone wrong about the one thing it claims to measure.
+    /// Recovery is the caller's move, because re-handshaking needs the identity, which a
+    /// [`Sender`] deliberately does not own.
+    fn note_silence(&mut self) {
+        let promises_status = self
+            .session
+            .as_ref()
+            .map(|s| s.supports(CAP_STATUS))
+            .unwrap_or(false);
+        if !promises_status {
+            return;
+        }
+        let age = match self.last_rx {
+            Some(t) => t.elapsed(),
+            None => return,
+        };
+        if age < HUB_SILENT || !matches!(self.stats.state, SenderState::Live) {
+            return;
+        }
+        log::info!("bmp source: nothing from the hub for {age:?}; not claiming a stream");
+        self.stats.state = SenderState::Reconnecting;
     }
 
     /// Send whatever is due: the repeat pairing proof that recovers a lost `Ready`,
@@ -536,6 +631,15 @@ impl Sender {
                 );
                 HubMsg::Ended(reason)
             }
+            // What the PC sees, sealed. The only thing that can correct this phone's idea
+            // of its own session, so it is applied here rather than reported upward.
+            MsgKind::Status => match Status::read(&mut Reader::new(&payload)) {
+                Ok(st) => HubMsg::Status(st),
+                Err(e) => {
+                    log::warn!("bmp source: unusable status: {e}");
+                    HubMsg::Ignored
+                }
+            },
             // Proof that the hub is there and still knows us: the timestamp above is
             // the whole response.
             MsgKind::Keepalive | MsgKind::Stats | MsgKind::HelloAck => HubMsg::Ignored,
@@ -697,7 +801,13 @@ impl Sender {
         self.guard = ReplayGuard::for_phone();
         self.last_confirm = None;
         self.last_rx = None;
+        self.status = None;
         self.stats.end_reason = EndReason::Unknown;
+        self.stats.echo_age_us = 0;
+        self.stats.loss_bp = 0;
+        self.stats.depth_ms = 0;
+        self.stats.audio_age_ms = 0;
+        self.stats.hub_rev = 0;
         self.stats.state = SenderState::Idle;
     }
 
@@ -796,6 +906,12 @@ impl Sender {
                         "hub ended the pairing: {}",
                         reason.as_str()
                     )))
+                }
+                HubMsg::Status(st) => {
+                    // Believed, and still not the answer this wait is for: a heartbeat
+                    // cannot start a stream, only a `Ready` can, so the read continues.
+                    self.apply_status(st);
+                    continue;
                 }
                 HubMsg::Ignored => continue,
             }

@@ -31,6 +31,7 @@ pub enum MsgKind {
     Keepalive = 7,
     Goodbye = 8,
     Reject = 9,
+    Status = 10,
 }
 
 impl MsgKind {
@@ -45,6 +46,7 @@ impl MsgKind {
             7 => MsgKind::Keepalive,
             8 => MsgKind::Goodbye,
             9 => MsgKind::Reject,
+            10 => MsgKind::Status,
             _ => return Err(BmpError::Protocol("unknown message kind")),
         })
     }
@@ -370,6 +372,11 @@ pub const CAP_ENCRYPTION: u32 = 1 << 2;
 /// downgraded.
 pub const CAP_SEQ_NAMESPACE: u32 = 1 << 3;
 
+/// This peer reads [`Status`] heartbeats, so the hub's view of the session (approved,
+/// muted, how fresh the audio is) can reach its screen. Advertised rather than assumed:
+/// a peer that cannot read them gets no new traffic at all.
+pub const CAP_STATUS: u32 = 1 << 4;
+
 impl Hello {
     pub fn write(&self, w: &mut Writer) {
         w.u8(PROTOCOL_VERSION)
@@ -476,6 +483,92 @@ impl Stats {
             capture_drops: r.u64()?,
             battery_bp: r.u16()?,
         })
+    }
+}
+
+/// Hub -> source heartbeat: what the PC can actually see, sealed under the session key.
+///
+/// A `Ready` is a promise about the instant it was sent. Everything after it is invisible
+/// to the phone unless the hub says so: that a human pressed Allow, that the user muted
+/// this source, that audio stopped arriving. Without it the phone can only report the age
+/// of the last datagram it happened to receive, which is how a stream the PC stopped
+/// playing comes to show as connected on the phone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    /// Moves only when a fact the phone must not miss moved, so a heartbeat can be told
+    /// apart from news.
+    pub rev: u32,
+    /// `STATUS_*` bits.
+    pub flags: u16,
+    /// ms since this source's audio last decoded at the hub, or the largest value the field
+    /// can hold when none ever has. Zero audio and ancient audio are different facts, and a
+    /// screen has to be able to tell them apart.
+    pub audio_age_ms: u32,
+    /// Holes the hub counted in this source's sequence numbers, in basis points.
+    pub loss_bp: u16,
+    /// How much audio the hub is holding for playout, in ms.
+    pub depth_ms: u16,
+    /// `ts_us` of the newest audio packet this status answers, copied straight back. Only
+    /// the sender can read anything out of it, because only it owns both clocks: the gap
+    /// to its own clock says how stale the hub's newest piece of our audio was when it
+    /// spoke. That is one-way age plus however long the hub sat before repeating itself,
+    /// so it bounds a round trip rather than being one: a true round trip needs an echo
+    /// sent on arrival instead of on a timer.
+    pub echo_us: u64,
+    /// `HEALTH_*`.
+    pub health: u8,
+}
+
+/// Bits in [`Status::flags`].
+pub const STATUS_PENDING: u16 = 1 << 0;
+pub const STATUS_APPROVED: u16 = 1 << 1;
+pub const STATUS_MUTED: u16 = 1 << 2;
+pub const STATUS_PAUSED: u16 = 1 << 3;
+pub const STATUS_AUDIO_RECENT: u16 = 1 << 4;
+
+/// How much audio the hub has in hand from this source.
+pub const HEALTH_UNKNOWN: u8 = 0;
+pub const HEALTH_GOOD: u8 = 1;
+pub const HEALTH_DEGRADED: u8 = 2;
+pub const HEALTH_STARVING: u8 = 3;
+
+impl Status {
+    pub fn write(&self, w: &mut Writer) {
+        w.u32(self.rev)
+            .u16(self.flags)
+            .u32(self.audio_age_ms)
+            .u16(self.loss_bp)
+            .u16(self.depth_ms)
+            .u64(self.echo_us)
+            .u8(self.health);
+    }
+
+    pub fn read(r: &mut Reader) -> BmpResult<Self> {
+        Ok(Status {
+            rev: r.u32()?,
+            flags: r.u16()?,
+            audio_age_ms: r.u32()?,
+            loss_bp: r.u16()?,
+            depth_ms: r.u16()?,
+            echo_us: r.u64()?,
+            health: r.u8()?,
+        })
+    }
+
+    pub fn pending(&self) -> bool {
+        self.flags & STATUS_PENDING != 0
+    }
+    pub fn approved(&self) -> bool {
+        self.flags & STATUS_APPROVED != 0
+    }
+    pub fn muted(&self) -> bool {
+        self.flags & STATUS_MUTED != 0
+    }
+    pub fn paused(&self) -> bool {
+        self.flags & STATUS_PAUSED != 0
+    }
+    pub fn audio_recent(&self) -> bool {
+        self.flags & STATUS_AUDIO_RECENT != 0
     }
 }
 
@@ -777,6 +870,41 @@ mod tests {
         assert_eq!(EndReason::from_u8(255), EndReason::Unknown);
         assert_eq!(EndReason::default(), EndReason::Unknown);
         assert!(!EndReason::Kicked.as_str().is_empty());
+    }
+
+    #[test]
+    fn status_is_a_fixed_size_round_trip() {
+        // Field order and total size are the wire contract: a hub and a phone built
+        // from different commits read each other's heartbeats or they do not, and that
+        // has to be decided here rather than on a stage.
+        let s = Status {
+            rev: 7,
+            flags: STATUS_APPROVED | STATUS_MUTED,
+            audio_age_ms: 250,
+            loss_bp: 120,
+            depth_ms: 40,
+            echo_us: 4_000_000,
+            health: HEALTH_GOOD,
+        };
+        let mut w = Writer::new();
+        s.write(&mut w);
+        let body = w.finish();
+        assert_eq!(body.len(), 4 + 2 + 4 + 2 + 2 + 8 + 1);
+        assert_eq!(Status::read(&mut Reader::new(&body)).unwrap(), s);
+
+        assert_eq!(MsgKind::Status as u8, 10);
+        assert_eq!(MsgKind::from_u8(10).unwrap(), MsgKind::Status);
+        assert!(
+            MsgKind::Status.is_control(),
+            "a status is state, so it takes numbers from the control namespace"
+        );
+        assert!(s.approved() && s.muted() && !s.paused() && !s.pending());
+
+        // Nothing read is a claim of health: a heartbeat that says no flags must not be
+        // able to leave a phone reporting a stream the hub is not playing.
+        let none = Status::default();
+        assert!(!none.approved() && !none.audio_recent());
+        assert_eq!(none.health, HEALTH_UNKNOWN);
     }
 
     #[test]

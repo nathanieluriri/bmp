@@ -379,6 +379,32 @@ async fn a_streaming_phone_knows_the_hub_is_answering_it() {
         "this test is only meaningful if audio went out"
     );
 
+    // Not just that the PC answered, but that it said something true. A heartbeat that
+    // arrives and says nothing is the same silence as no heartbeat at all.
+    let st = s
+        .hub_status()
+        .expect("a hub that answers must say what it sees about this session");
+    assert!(
+        st.approved(),
+        "an auto-accepting hub must report that it is playing this phone: {st:?}"
+    );
+    assert!(
+        st.audio_recent(),
+        "audio was fed for the whole loop, so the hub must call it fresh: {st:?}"
+    );
+    assert!(
+        st.loss_bp == 0,
+        "a loopback uplink cannot be lossy; the hub is counting its own gaps: {st:?}"
+    );
+    assert!(
+        st.rev > 0 && st.echo_us > 0,
+        "news must move the revision and the newest audio has to be echoed back: {st:?}"
+    );
+    assert!(
+        s.stats().echo_age_us > 0,
+        "the echoed timestamp is what the phone measures its own staleness with"
+    );
+
     stop.store(true, Ordering::Relaxed);
 }
 
