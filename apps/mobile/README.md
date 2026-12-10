@@ -62,7 +62,10 @@ container; `app-release.apk` is 49.7 MB and contains `lib/arm64-v8a/libbmp_bridg
    `cmake -S <audiopus_sys>/opus -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake
    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DBUILD_SHARED_LIBS=OFF
    -DCMAKE_INSTALL_PREFIX=<prefix>` then install, and build the bridge with
-   `OPUS_NO_PKG=1 OPUS_STATIC=1 LIBOPUS_LIB_DIR=<prefix>/lib cargo build --release -p bmp-bridge --target aarch64-linux-android`
+   `OPUS_NO_PKG=1 OPUS_STATIC=1 LIBOPUS_LIB_DIR=<prefix> cargo build --release -p bmp-bridge --target aarch64-linux-android`
+   (`LIBOPUS_LIB_DIR` is the install **prefix**: `audiopus_sys` appends `/lib` to it itself, so
+   passing `<prefix>/lib` makes the linker search `<prefix>/lib/lib` and fail with
+   `could not find native static library 'opus'`).
    (pkg-config must be bypassed or it finds the host libopus).
 
 Two real defects came out of this build and are fixed: `MainActivity.kt` was missing
