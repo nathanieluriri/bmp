@@ -17,11 +17,20 @@ Future<void> main() async {
     // A missing cdylib must still leave the user a screen to read, not a crash.
     startupError = '$e';
   }
-  // Both of these answer with a constant off-device, so the UI never blocks on
-  // Android being there.
+  // The device name is only a label, so a constant is fine off-device. The
+  // identity is not: see CaptureIdentityUnavailable.
   final capture = AudioCapture();
-  final identity = await capture.identity();
   final deviceName = await capture.deviceName();
+  String identity;
+  try {
+    identity = await capture.identity();
+  } on CaptureIdentityUnavailable catch (e) {
+    // No secret means no stable identity, and pairing without one would make this
+    // phone indistinguishable from any other that failed the same way. Show the
+    // reason instead of starting a source that cannot be trusted.
+    runApp(IdentityFailure(message: '$e'));
+    return;
+  }
   runApp(BmpMobile(
     backend: const FrbBmpBackend(),
     capture: capture,
@@ -29,6 +38,45 @@ Future<void> main() async {
     deviceName: deviceName,
     startupError: startupError,
   ));
+}
+
+/// Shown when Android will not hand over the per-install secret, so the user gets
+/// a reason rather than a pairing that cannot work.
+class IdentityFailure extends StatelessWidget {
+  const IdentityFailure({super.key, required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'BMP',
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'BMP cannot start',
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'This phone has no private identity, so it cannot be paired. '
+                  '$message',
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class BmpMobile extends StatefulWidget {
