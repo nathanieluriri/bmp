@@ -8,10 +8,14 @@
 //! Windows machine — that is the hardware checklist in `docs/TESTING.md`.
 
 use bmp_audio_engine::{
-    AudioEngine, DeviceInfo, EngineConfig, FileSink, MixStrategy, NullSink, PcmFormat, Signal,
+    AudioEngine, AudioSink, DeviceInfo, EngineConfig, FileSink, MixStrategy, NullSink, PcmFormat,
+    RenderStream, Signal, SinkCounters,
 };
-use bmp_common::SampleFormat;
+use bmp_common::{BmpError, BmpResult, SampleFormat};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 fn canonical() -> PcmFormat {
     PcmFormat::new(48_000, 2, SampleFormat::F32).unwrap()
@@ -451,5 +455,292 @@ fn a_smaller_target_buffer_starts_playback_with_less_prefill() {
     assert!(
         !balanced.iter().any(|&s| s.abs() > 0.1),
         "an 80 ms buffer should still be prefilling at 50 ms"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Paced sink: a simulated real-time device that timestamps what it delivers.
+// ---------------------------------------------------------------------------
+
+/// Value every sample of packet `seq` carries. Exact in f32 and far below full
+/// scale, so the mixer and the limiter hand it to the device untouched and the
+/// device can tell which packet it is looking at. Padding is 0.0, which is never
+/// a packet.
+fn packet_value(seq: usize) -> f32 {
+    (seq as f32 + 1.0) / 4096.0
+}
+
+/// The packet a delivered sample came from, or `None` for silence.
+fn packet_of(value: f32) -> Option<usize> {
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let n = (value * 4096.0).round() as usize;
+    if n == 0 {
+        None
+    } else {
+        Some(n - 1)
+    }
+}
+
+/// Feed times in, feed-to-output latencies out, shared between the thread that
+/// feeds the engine and the thread that plays the device.
+#[derive(Default)]
+struct LatencyProbe {
+    fed_us: Mutex<Vec<u64>>,
+    out_ms: Mutex<Vec<f64>>,
+}
+
+impl LatencyProbe {
+    fn note_feed(&self, at_us: u64) {
+        if let Ok(mut v) = self.fed_us.lock() {
+            v.push(at_us);
+        }
+    }
+
+    fn note_output(&self, packet: usize, at_us: u64) {
+        let fed = self
+            .fed_us
+            .lock()
+            .ok()
+            .and_then(|v| v.get(packet).copied());
+        if let Some(fed) = fed {
+            if at_us > fed {
+                if let Ok(mut s) = self.out_ms.lock() {
+                    s.push((at_us - fed) as f64 / 1000.0);
+                }
+            }
+        }
+    }
+
+    fn frames(&self) -> usize {
+        self.out_ms.lock().map(|s| s.len()).unwrap_or(0)
+    }
+
+    fn sorted(&self) -> Vec<f64> {
+        let mut v = self.out_ms.lock().map(|s| s.clone()).unwrap_or_default();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        v
+    }
+
+    /// The steady-state figure: the pipeline depth, not one scheduling stall.
+    fn median_ms(&self) -> f64 {
+        let v = self.sorted();
+        if v.is_empty() {
+            0.0
+        } else {
+            v[v.len() / 2]
+        }
+    }
+
+    fn max_ms(&self) -> f64 {
+        self.sorted().last().copied().unwrap_or(0.0)
+    }
+}
+
+/// A sink that consumes on a simulated real-time clock, the way WASAPI does,
+/// and records how long each packet took to get from feed to device. No sound
+/// card involved, so it runs in CI.
+struct PacedSink {
+    format: PcmFormat,
+    block: usize,
+    counters: Arc<SinkCounters>,
+    probe: Arc<LatencyProbe>,
+    origin: Instant,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PacedSink {
+    fn new(format: PcmFormat, block: usize, probe: Arc<LatencyProbe>, origin: Instant) -> Self {
+        Self {
+            format,
+            block: block.max(1),
+            counters: SinkCounters::new(),
+            probe,
+            origin,
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        }
+    }
+}
+
+impl AudioSink for PacedSink {
+    fn format(&self) -> PcmFormat {
+        self.format
+    }
+
+    fn device_name(&self) -> String {
+        "paced-sink".into()
+    }
+
+    fn counters(&self) -> Arc<SinkCounters> {
+        self.counters.clone()
+    }
+
+    fn block_frames(&self) -> usize {
+        self.block
+    }
+
+    fn start(&mut self, mut stream: Box<dyn RenderStream>) -> BmpResult<()> {
+        if self.thread.is_some() {
+            return Err(BmpError::Protocol("paced sink already started"));
+        }
+        let counters = self.counters.clone();
+        let probe = self.probe.clone();
+        let stop = self.stop.clone();
+        let origin = self.origin;
+        let rate = self.format.sample_rate as u64;
+        let ch = self.format.channels as usize;
+        let block = self.block;
+        let tick = Duration::from_micros(block as u64 * 1_000_000 / rate);
+        let handle = std::thread::Builder::new()
+            .name("bmp-paced-sink".into())
+            .spawn(move || {
+                let mut buf = vec![0.0f32; block * ch];
+                // An absolute schedule: a thread that oversleeps catches up
+                // instead of drifting, which is what an endpoint does when it
+                // misses a period.
+                let mut next = Instant::now() + tick;
+                counters.set_running(true);
+                while !stop.load(Ordering::Relaxed) {
+                    let now = Instant::now();
+                    if next > now {
+                        std::thread::sleep(next - now);
+                    }
+                    next += tick;
+                    let at_us = origin.elapsed().as_micros() as u64;
+                    buf.fill(0.0);
+                    let real = stream.fill(&mut buf).min(block);
+                    counters.note_block(real, block);
+                    for k in 0..block {
+                        if let Some(packet) = packet_of(buf[k * ch]) {
+                            // Sample k of a block reaches the ear one frame
+                            // period after the one before it.
+                            probe.note_output(packet, at_us + (k as u64 * 1_000_000) / rate);
+                        }
+                    }
+                }
+                counters.set_running(false);
+            })
+            .map_err(BmpError::Io)?;
+        self.thread = Some(handle);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> BmpResult<()> {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        self.counters.set_running(false);
+        Ok(())
+    }
+}
+
+/// Stream one source at real time into an engine rendering into a paced sink,
+/// and report how long the audio took to get from feed to device.
+fn measure_feed_to_output(cfg: EngineConfig, ms: u64) -> (f64, f64, usize) {
+    let origin = Instant::now();
+    let probe = Arc::new(LatencyProbe::default());
+    let sink = PacedSink::new(
+        canonical(),
+        bmp_common::FRAMES_PER_PACKET,
+        probe.clone(),
+        origin,
+    );
+    let mut engine = AudioEngine::new(cfg, Box::new(sink)).unwrap();
+    engine.play().unwrap();
+    let src = engine.add_source("Pixel 8", "Android", canonical(), None).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let feeder_stop = stop.clone();
+    let feeder_probe = probe.clone();
+    let feeder = std::thread::Builder::new()
+        .name("bmp-test-feeder".into())
+        .spawn(move || {
+            let tick = Duration::from_millis(bmp_common::PACKET_MS as u64);
+            let mut next = Instant::now() + tick;
+            let mut seq = 0usize;
+            while !feeder_stop.load(Ordering::Relaxed) {
+                let now = Instant::now();
+                if next > now {
+                    std::thread::sleep(next - now);
+                }
+                next += tick;
+                feeder_probe.note_feed(origin.elapsed().as_micros() as u64);
+                let pcm = vec![packet_value(seq); bmp_common::FRAMES_PER_PACKET * 2];
+                src.feed(seq as u64, bmp_audio_engine::source::now_us(), &pcm);
+                seq += 1;
+            }
+        })
+        .unwrap();
+
+    std::thread::sleep(Duration::from_millis(ms));
+    stop.store(true, Ordering::Relaxed);
+    let _ = feeder.join();
+    engine.stop().unwrap();
+    (probe.median_ms(), probe.max_ms(), probe.frames())
+}
+
+/// Put a measurement where the gate log can see it. libtest captures
+/// `println!` for a passing test, so the numbers would otherwise never reach CI.
+fn report(line: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+/// The same configuration with the decoupled output ring resized.
+fn with_ring_ms(mut cfg: EngineConfig, ms: u32) -> EngineConfig {
+    cfg.ring_ms = ms;
+    cfg
+}
+
+#[test]
+fn measure_feed_to_output_before_the_fix() {
+    // Measurement only. This branch exists to put a number on what the output
+    // ring fill cap removed, so the before and after figures in the report are
+    // measured rather than quoted. Nothing here bounds the latency, and this
+    // test must not be merged.
+    let (balanced_ms, balanced_max, balanced_frames) =
+        measure_feed_to_output(EngineConfig::default(), 1_500);
+    report(&format!(
+        "feed to output before the fix: default (buffer 80 ms) median {balanced_ms:.1} ms \
+         (max {balanced_max:.1} ms, {balanced_frames} frames)"
+    ));
+
+    let (fast_ms, fast_max, fast_frames) = measure_feed_to_output(
+        EngineConfig::default().with_buffer_ms(40).with_low_latency(true),
+        1_500,
+    );
+    report(&format!(
+        "feed to output before the fix: low latency (buffer 40 ms) median {fast_ms:.1} ms \
+         (max {fast_max:.1} ms, {fast_frames} frames)"
+    ));
+
+    let (small_ms, small_max, small_frames) =
+        measure_feed_to_output(with_ring_ms(EngineConfig::default(), 20), 1_500);
+    report(&format!(
+        "feed to output before the fix: default with ring_ms 20 median {small_ms:.1} ms \
+         (max {small_max:.1} ms, {small_frames} frames)"
+    ));
+
+    let (small_fast_ms, small_fast_max, small_fast_frames) = measure_feed_to_output(
+        with_ring_ms(
+            EngineConfig::default().with_buffer_ms(40).with_low_latency(true),
+            20,
+        ),
+        1_500,
+    );
+    report(&format!(
+        "feed to output before the fix: low latency (buffer 40 ms) with ring_ms 20 \
+         median {small_fast_ms:.1} ms (max {small_fast_max:.1} ms, {small_fast_frames} frames)"
+    ));
+
+    // The only assertion: the paced device played real audio in every run.
+    assert!(
+        balanced_frames > 0 && fast_frames > 0 && small_frames > 0 && small_fast_frames > 0,
+        "a run produced no audio: {balanced_frames} / {fast_frames} / {small_frames} / \
+         {small_fast_frames} frames"
     );
 }
