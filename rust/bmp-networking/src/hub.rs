@@ -1160,6 +1160,15 @@ impl Hub {
         let name = info.name.clone();
 
         let existing = inner.slots.iter().position(|s| s.info.device_id == dev);
+        // The session in that slot is about to be dropped without ever being heard from
+        // again, so it has to be told before it is gone. Nothing else it could receive is
+        // believable: the hub's only other answer to traffic from an unowned address is a
+        // plaintext `Reject`, which a live phone must ignore, so a replaced phone that is
+        // not spoken to keeps streaming into a session nobody holds.
+        let replaced = existing.map(|i| {
+            let addr = inner.slots[i].key.addr;
+            (addr, inner.slots[i].farewell(EndReason::Replaced))
+        });
         let (source_id, resumed) = match existing {
             Some(i) => {
                 let id = inner.slots[i].source_id;
@@ -1250,6 +1259,12 @@ impl Hub {
         // `send_ready_to` locks `self.inner` again, and a std Mutex is not
         // reentrant: the guard must be gone first.
         drop(inner);
+
+        // The winner is already heard from; the loser has to be told by hand, and first,
+        // because it is the one still convinced it is streaming.
+        if let Some((addr, Some(packet))) = replaced {
+            self.send(packet, addr);
+        }
 
         log::info!(
             "bmp hub: {name} proved key possession (resumed {resumed}, accepted {accepted})"
