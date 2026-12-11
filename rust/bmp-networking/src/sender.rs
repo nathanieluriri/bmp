@@ -731,11 +731,10 @@ impl Sender {
             return HubMsg::Ignored;
         };
         if kind == MsgKind::Reject {
-            // Plaintext: anyone on the LAN can send this, so it is evidence and not a
-            // verdict once a session exists. A phone still waiting has nothing better
-            // to act on, so it ends the wait; a live phone asks the hub what it means and
-            // keeps its claim, because the hub it is really talking to would seal a
-            // `Goodbye` instead.
+            // Plaintext: anyone on the LAN can send this, so it is evidence and not a verdict once
+            // a session exists. A phone still waiting for a person has nothing better to act on, so
+            // it ends the wait; a phone that still holds the session key asks the hub what it means
+            // and keeps its claim, because the hub it is really talking to would seal a `Goodbye`.
             let reason = read_reject(bytes).unwrap_or(RejectReason::NotPaired);
             // And a phone that already holds the hub's sealed answer cannot have it argued
             // with. The farewell it was given outranks a byte anyone on the network could
@@ -752,14 +751,22 @@ impl Sender {
                 );
                 return HubMsg::Ignored;
             }
-            if matches!(self.stats.state, SenderState::Live) {
+            if matches!(
+                self.stats.state,
+                SenderState::Live | SenderState::Reconnecting
+            ) {
                 // Doubt is not a thing to do nothing about. Ask the hub now rather than at the
                 // next scheduled ping, because the honest reading of this byte is that the hub
                 // no longer knows this slot: if that is true, the reply is more rejects and no
                 // sealed news, and asking early is how the phone finds out sooner. Asking is all
                 // it is. The claim does not move, since a hub that means this seals a `Goodbye`.
+                // `Reconnecting` belongs here with `Live` rather than with the states that end as
+                // refused: this phone got there by doubting its own link, it still holds the key,
+                // and one sealed heartbeat is enough to put the claim back. A rumour must not be
+                // allowed to convert a dropout into a pairing refusal nobody attempted.
                 log::warn!(
-                    "bmp source: an unauthenticated reject arrived while live, asking the hub"
+                    "bmp source: an unauthenticated reject arrived while {}, asking the hub",
+                    self.stats.state.as_str()
                 );
                 self.probe_due = true;
                 return HubMsg::Ignored;
