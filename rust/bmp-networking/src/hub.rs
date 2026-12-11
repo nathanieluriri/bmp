@@ -18,9 +18,9 @@ use bmp_common::{
     decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Health,
     HealthTracker, Header, Hello, Identity, JitterEstimator, LinkSample, MsgKind, PeerRecord,
     PeerStore, Reader, RejectReason, ReplayGuard, SendSeq, Session, Stats, Status, Writer,
-    CAP_STATUS, DEFAULT_PORT, FRAMES_PER_PACKET, JITTER_UNMEASURED, SOURCE_STALE_MS,
-    STANDARD_CHANNELS, STATUS_APPROVED, STATUS_AUDIO_RECENT, STATUS_MUTED, STATUS_PAUSED,
-    STATUS_PENDING,
+    AUDIO_AGE_UNMEASURED, CAP_STATUS, DEFAULT_PORT, FRAMES_PER_PACKET, JITTER_UNMEASURED,
+    SOURCE_STALE_MS, STANDARD_CHANNELS, STATUS_APPROVED, STATUS_AUDIO_RECENT, STATUS_MUTED,
+    STATUS_PAUSED, STATUS_PENDING,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -197,6 +197,11 @@ pub struct HubPeer {
     pub last_rx_ms: u64,
     /// Source-reported health, when it sends any.
     pub source_stats: Option<Stats>,
+    /// The last heartbeat this hub sealed for that peer, which is its own account of the same
+    /// link: loss, depth, how stale the audio was and the grade. `None` until one has actually
+    /// gone out, because "no reading" and "nothing wrong" are different things to print.
+    /// Item 9's counterpart to `source_stats`.
+    pub sealed_status: Option<Status>,
 }
 
 /// Aggregate hub state for the status panel.
@@ -264,6 +269,10 @@ struct Slot {
     jitter: JitterEstimator,
     /// When we last spoke, so the repeat interval survives a slot doing anything else.
     last_status: Option<Instant>,
+    /// The last heartbeat sealed for this peer, kept so the UI can report the same figures the
+    /// phone was told rather than a second measurement of its own. A slot starts with none:
+    /// nothing has been promised yet.
+    sealed: Option<Status>,
 }
 
 /// How often a hub re-states itself to each source.
@@ -280,8 +289,11 @@ impl Slot {
     /// own side knows.
     fn heartbeat(&mut self, ep: Option<&SourceEndpoint>) -> Option<Vec<u8>> {
         let audio_age_ms = match self.last_audio {
-            Some(t) => (t.elapsed().as_millis() as u64).min(u64::from(u32::MAX)) as u32,
-            None => u32::MAX,
+            // One below the sentinel, for the same reason `jitter_ms` truncates: a real reading,
+            // however old, must not be able to arrive as "this hub never looked".
+            Some(t) => (t.elapsed().as_millis() as u64)
+                .min(u64::from(AUDIO_AGE_UNMEASURED - 1)) as u32,
+            None => AUDIO_AGE_UNMEASURED,
         };
         let mut flags = if self.accepted {
             STATUS_APPROVED
@@ -370,6 +382,9 @@ impl Slot {
         .inspect_err(|e| log::warn!("bmp hub: cannot seal a status: {e}"))
         .ok()?;
         self.last_status = Some(Instant::now());
+        // Recorded with the packet, not with the numbers above: a heartbeat that could not be
+        // sealed was never sent, and a row that shows it would be a promise the phone never got.
+        self.sealed = Some(st);
         Some(packet)
     }
 
@@ -648,6 +663,7 @@ impl Hub {
                 since_secs: s.created.elapsed().as_secs(),
                 last_rx_ms: s.last_rx.elapsed().as_millis() as u64,
                 source_stats: s.stats.clone(),
+                sealed_status: s.sealed,
             })
             .collect()
     }
@@ -1287,6 +1303,7 @@ impl Hub {
             last_audio_ts: None,
             jitter: JitterEstimator::new(),
             last_status: None,
+            sealed: None,
         };
 
         inner.slots.retain(|s| s.info.device_id != dev);

@@ -127,6 +127,24 @@ pub struct PeerDto {
     pub underruns: u64,
     pub mean_latency_ms: f64,
     pub max_latency_ms: f64,
+    /// Item 9's grade word for this uplink, spelled as `Health::as_str` spells it: offline | weak
+    /// | good | great. It is this hub's own reading of the stream it is receiving, which is the
+    /// same number it seals into the heartbeat the phone shows, so the two screens grade one link
+    /// and can disagree loudly rather than quietly.
+    ///
+    /// Empty until a heartbeat has actually been sealed for this peer. A tracker that has never
+    /// been read starts at "weak", and printing that would be a measurement nobody took.
+    pub health: String,
+    /// Holes this hub counted in this peer's sequence numbers, in basis points (100 bp = 1%), from
+    /// that same heartbeat. `None` means no heartbeat yet, not a clean link.
+    pub loss_bp: Option<u32>,
+    /// ms since this peer's audio last decoded here, as this hub measured it. `None` covers both
+    /// "no heartbeat yet" and "this hub has never decoded anything from this phone", which a screen
+    /// shows the same way: nothing to report.
+    pub audio_age_ms: Option<u32>,
+    /// How uneven this peer's arrivals have been here, in ms. `None` means not measured, which is
+    /// a different sentence from 0 ms.
+    pub jitter_ms: Option<u32>,
 }
 
 /// A pairing that is waiting for the user.
@@ -283,6 +301,24 @@ pub struct SourceStateDto {
     /// Samples thrown away because the queue was full — the stutter counter.
     pub dropped_frames: u64,
     pub error: String,
+    /// Item 9's grade word: offline | weak | good | great, spelled as `Health::as_str` spells it.
+    /// This phone's own reading, capped by whatever the PC sealed about the same stream, and
+    /// `offline` exactly when `state` says there is no session to grade. The two fields are
+    /// derived from one another on the Rust side, so a screen cannot print "ended" beside "great".
+    pub health: String,
+    /// The PC's four figures, from its newest sealed heartbeat, or none of them.
+    ///
+    /// They are nullable because absence is a fact a screen has to say: `loss_bp: Some(0)` is a hub
+    /// that counted nothing missing, and `None` is a hub that has not looked or a session that is
+    /// over. Printing "0% lost" for the second one is how a dead link gets reported as a good one.
+    /// Loss is in basis points (100 bp = 1%).
+    pub loss_bp: Option<u32>,
+    /// ms of this phone's audio the PC is holding for playout.
+    pub depth_ms: Option<u32>,
+    /// ms since the PC last decoded this phone's audio, measured by the PC.
+    pub audio_age_ms: Option<u32>,
+    /// How uneven this phone's arrivals looked at the PC, in ms.
+    pub hub_jitter_ms: Option<u32>,
 }
 
 /// A hub found by mDNS browsing.
@@ -481,6 +517,18 @@ fn peer_dto(p: &HubPeer, snap: Option<&SourceSnapshot>) -> PeerDto {
             .map(|s| s.latency.mean_ms as f64)
             .unwrap_or(0.0),
         max_latency_ms: snap.map(|s| s.latency.max_ms as f64).unwrap_or(0.0),
+        // Item 9: this hub's own account of the uplink, read out of the heartbeat it sealed for
+        // this peer rather than measured a second time, so the two screens are two views of one
+        // measurement and can disagree loudly instead of quietly. Empty and `None` mean nothing
+        // has been sealed yet, which is a different sentence from a clean link.
+        health: p
+            .sealed_status
+            .and_then(|s| s.grade())
+            .map(|h| h.as_str().to_string())
+            .unwrap_or_default(),
+        loss_bp: p.sealed_status.map(|s| s.loss_bp as u32),
+        audio_age_ms: p.sealed_status.and_then(|s| s.audio_age()),
+        jitter_ms: p.sealed_status.and_then(|s| s.jitter()).map(u32::from),
     }
 }
 
@@ -1161,6 +1209,11 @@ fn state_dto(view: &SourceView, hub: &str) -> SourceStateDto {
     } else {
         String::new()
     };
+    // Item 9's figures come out of one sealed message rather than four counters, and
+    // `hub_heartbeat` is the only way to read it: it already hands back nothing for a row that no
+    // longer claims a session, so the grade and the four numbers cannot disagree with the state
+    // word beside them.
+    let report = view.hub_heartbeat();
     SourceStateDto {
         running: !matches!(st.state, SenderState::Idle),
         state: view.ui.as_str().to_string(),
@@ -1177,6 +1230,11 @@ fn state_dto(view: &SourceView, hub: &str) -> SourceStateDto {
         queue_ms: view.queue_ms as u64,
         dropped_frames: view.dropped_frames,
         error: view.error.clone(),
+        health: view.health.as_str().to_string(),
+        loss_bp: report.map(|s| s.loss_bp as u32),
+        depth_ms: report.map(|s| s.depth_ms as u32),
+        audio_age_ms: report.and_then(|s| s.audio_age()),
+        hub_jitter_ms: report.and_then(|s| s.jitter()).map(u32::from),
     }
 }
 
@@ -1199,6 +1257,14 @@ pub async fn stop_source() -> Result<SourceStateDto, String> {
     // Nothing is waiting on this code any more, and a row that says "idle" while carrying a
     // pairing code promises a wait that is not happening.
     out.sas.clear();
+    // The same rule for the health column: a stopped phone remembers a session, it does not
+    // describe a live one, and "great" beside four figures from a dead link is item 9's
+    // two-vocabulary bug with numbers instead of words.
+    out.health = "offline".into();
+    out.loss_bp = None;
+    out.depth_ms = None;
+    out.audio_age_ms = None;
+    out.hub_jitter_ms = None;
     drop(rt);
     Ok(out)
 }
