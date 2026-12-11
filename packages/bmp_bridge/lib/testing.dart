@@ -431,6 +431,7 @@ extension on SourceStateDto {
         queueMs: queueMs,
         droppedFrames: droppedFrames,
         error: error,
+        reason: reason,
         health: health,
         lossBp: lossBp,
         depthMs: depthMs,

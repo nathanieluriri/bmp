@@ -823,6 +823,13 @@ class SourceStateDto {
   final BigInt droppedFrames;
   final String error;
 
+  /// Which refusal or ending `state` is reporting, as the variant's own name: `notPaired`,
+  /// `keyChanged`, `busy`, `versionMismatch`, `rateLimited`, `updateRequired`, `denied`,
+  /// `kicked`, `timeout`, `expired`, `hubStopping`, `replaced`, `unknown`. `None` for every
+  /// other state. `error` keeps the sentence for a log, and a screen picks its text from this
+  /// code instead of reading English (docs/INTEGRATION.md ask 2).
+  final String? reason;
+
   /// Item 9's grade word: offline | weak | good | great, spelled as `Health::as_str` spells it.
   /// This phone's own reading, capped by whatever the PC sealed about the same stream, and
   /// `offline` exactly when `state` says there is no session to grade. The two fields are
@@ -862,6 +869,7 @@ class SourceStateDto {
     required this.queueMs,
     required this.droppedFrames,
     required this.error,
+    this.reason,
     required this.health,
     this.lossBp,
     this.depthMs,
@@ -889,6 +897,7 @@ class SourceStateDto {
       queueMs.hashCode ^
       droppedFrames.hashCode ^
       error.hashCode ^
+      reason.hashCode ^
       health.hashCode ^
       lossBp.hashCode ^
       depthMs.hashCode ^
@@ -915,6 +924,7 @@ class SourceStateDto {
           queueMs == other.queueMs &&
           droppedFrames == other.droppedFrames &&
           error == other.error &&
+          reason == other.reason &&
           health == other.health &&
           lossBp == other.lossBp &&
           depthMs == other.depthMs &&

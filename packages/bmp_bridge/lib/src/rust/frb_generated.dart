@@ -1141,6 +1141,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  String? dco_decode_opt_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
@@ -1243,8 +1249,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SourceStateDto dco_decode_source_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 20)
-      throw Exception('unexpected arr length: expect 20 but see ${arr.length}');
+    if (arr.length != 21)
+      throw Exception('unexpected arr length: expect 21 but see ${arr.length}');
     return SourceStateDto(
       running: dco_decode_bool(arr[0]),
       state: dco_decode_String(arr[1]),
@@ -1261,11 +1267,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       queueMs: dco_decode_u_64(arr[12]),
       droppedFrames: dco_decode_u_64(arr[13]),
       error: dco_decode_String(arr[14]),
-      health: dco_decode_String(arr[15]),
-      lossBp: dco_decode_opt_box_autoadd_u_32(arr[16]),
-      depthMs: dco_decode_opt_box_autoadd_u_32(arr[17]),
-      audioAgeMs: dco_decode_opt_box_autoadd_u_32(arr[18]),
-      hubJitterMs: dco_decode_opt_box_autoadd_u_32(arr[19]),
+      reason: dco_decode_opt_String(arr[15]),
+      health: dco_decode_String(arr[16]),
+      lossBp: dco_decode_opt_box_autoadd_u_32(arr[17]),
+      depthMs: dco_decode_opt_box_autoadd_u_32(arr[18]),
+      audioAgeMs: dco_decode_opt_box_autoadd_u_32(arr[19]),
+      hubJitterMs: dco_decode_opt_box_autoadd_u_32(arr[20]),
     );
   }
 
@@ -1612,6 +1619,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -1774,6 +1792,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_queueMs = sse_decode_u_64(deserializer);
     var var_droppedFrames = sse_decode_u_64(deserializer);
     var var_error = sse_decode_String(deserializer);
+    var var_reason = sse_decode_opt_String(deserializer);
     var var_health = sse_decode_String(deserializer);
     var var_lossBp = sse_decode_opt_box_autoadd_u_32(deserializer);
     var var_depthMs = sse_decode_opt_box_autoadd_u_32(deserializer);
@@ -1795,6 +1814,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       queueMs: var_queueMs,
       droppedFrames: var_droppedFrames,
       error: var_error,
+      reason: var_reason,
       health: var_health,
       lossBp: var_lossBp,
       depthMs: var_depthMs,
@@ -2083,6 +2103,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -2192,6 +2222,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.queueMs, serializer);
     sse_encode_u_64(self.droppedFrames, serializer);
     sse_encode_String(self.error, serializer);
+    sse_encode_opt_String(self.reason, serializer);
     sse_encode_String(self.health, serializer);
     sse_encode_opt_box_autoadd_u_32(self.lossBp, serializer);
     sse_encode_opt_box_autoadd_u_32(self.depthMs, serializer);
