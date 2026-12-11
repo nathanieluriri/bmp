@@ -264,6 +264,7 @@ class BmpPhoneModel {
     this.fingerprint,
     this.refusal,
     this.ended,
+    this.bridgeError,
     this.captureAvailable = true,
     this.captureGranted = false,
     this.captureError,
@@ -310,6 +311,11 @@ class BmpPhoneModel {
   final BmpRefusal? refusal;
   final BmpEnded? ended;
 
+  /// The native library is missing or a call threw, already in words. Nothing in
+  /// the app can work when this is set, so it is said by the shell rather than by
+  /// whichever pane happens to be up.
+  final String? bridgeError;
+
   final bool captureAvailable;
   final bool captureGranted;
 
@@ -355,6 +361,7 @@ class BmpPhoneModel {
     String? fingerprint,
     BmpRefusal? refusal,
     BmpEnded? ended,
+    String? bridgeError,
     bool? captureAvailable,
     bool? captureGranted,
     String? captureError,
@@ -390,6 +397,7 @@ class BmpPhoneModel {
       fingerprint: endedAttempt ? null : (fingerprint ?? this.fingerprint),
       refusal: endedAttempt ? null : (refusal ?? this.refusal),
       ended: endedAttempt ? null : (ended ?? this.ended),
+      bridgeError: bridgeError ?? this.bridgeError,
       captureAvailable: captureAvailable ?? this.captureAvailable,
       captureGranted: captureGranted ?? this.captureGranted,
       captureError: clearCaptureError ? null : (captureError ?? this.captureError),

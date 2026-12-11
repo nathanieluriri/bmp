@@ -76,6 +76,9 @@ void main() {
 
     await pumpShell(tester, stageModel('Ended: hubStopping'));
     expect(find.byKey(const Key('notice')), findsOneWidget);
+
+    await pumpShell(tester, stageModel('Bridge failed'));
+    expect(find.byKey(const Key('startup-error')), findsOneWidget);
   });
 
   testWidgets('the live keys are present and say their word', (tester) async {

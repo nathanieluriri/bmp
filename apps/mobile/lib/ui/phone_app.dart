@@ -55,6 +55,7 @@ class BmpPhoneShell extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = bmpPalette(context);
     final offHome = model.pane != BmpPane.home;
+    final bridge = _bridgeErrors();
     // The gallery is a page of the design system, not of the product, and it
     // already brings its own bar.
     if (model.pane == BmpPane.gallery) {
@@ -77,10 +78,31 @@ class BmpPhoneShell extends StatelessWidget {
               onSettings: offHome ? null : actions.onOpenSettings,
             ),
           ),
+          ...bridge,
           Expanded(child: _body()),
         ],
       ),
     );
+  }
+
+  /// A bridge that will not load leaves every pane useless, so the complaint
+  /// belongs above them rather than inside one.
+  List<Widget> _bridgeErrors() {
+    final error = model.bridgeError;
+    if (error == null) {
+      return const <Widget>[];
+    }
+    return <Widget>[
+      Padding(
+        padding: const EdgeInsets.all(BmpTokens.gapSm),
+        child: BmpBanner(
+          key: const Key('startup-error'),
+          title: 'No sender engine',
+          body: error,
+          tone: BmpTone.danger,
+        ),
+      ),
+    ];
   }
 
   Widget _body() => switch (model.pane) {

@@ -36,6 +36,7 @@ const List<String> _picked = [
   'Reconnecting',
   'Refused: keyChanged',
   'Ended: kicked',
+  'Bridge failed',
   'Paired with an old PC',
   'Settings',
 ];

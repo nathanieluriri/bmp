@@ -226,6 +226,14 @@ final List<BmpPhoneStage> bmpPhoneStages = [
     note: 'reassuring, not an error',
   ),
   BmpPhoneStage(
+    'Bridge failed',
+    const BmpPhoneModel(
+      bridgeError: 'The native sender library did not load. Reinstall BMP.',
+      settings: baseSettings,
+    ),
+    note: 'the one failure that is not the network',
+  ),
+  BmpPhoneStage(
     'Paired with an old PC',
     const BmpPhoneModel(lastPc: gonePc, searched: true, settings: baseSettings),
     note: 'last seen in words',

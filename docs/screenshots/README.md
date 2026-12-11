@@ -5,12 +5,11 @@ review surface for the look: a change to a screen is approved by looking at its
 picture, and `gates.yml` fails if this folder and what the screens render stop
 matching.
 
-86 files, named `<where>-<stage>-<theme>.png`:
+88 files, named `<where>-<stage>-<theme>.png`:
 
-- `gallery-*`, `dialog-*`, `sheet-*`, `toast-*` from `packages/bmp_ui`
-- `pc-*` for the 18 main PC stages from `apps/desktop`
-- `phone-*` for the 21 phone stages plus the refusal and ending variants from
-  `apps/mobile`
+- `gallery-*`, `dialog-*`, `sheet-*`, `toast-*` from `packages/bmp_ui`, 4
+- `pc-*` for the 18 PC stages from `apps/desktop`, 36
+- `phone-*` for the 22 phone stages from `apps/mobile`, 44
 
 Each is captured in both themes with the real fonts loaded, so a missing
 font file fails the capture rather than producing a picture of boxes.
