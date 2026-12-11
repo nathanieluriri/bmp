@@ -170,7 +170,6 @@ class BmpStatusPill extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: BmpTokens.gap, vertical: 6),
           child: Row(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               CustomPaint(
                 size: const Size(11, 11),
