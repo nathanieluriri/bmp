@@ -380,6 +380,11 @@ That is what the `screens` job in `.github/workflows/gates.yml` does, and what
 `docs/screenshots/README.md` describes. If a screen is added, renamed, or
 dropped, that job fails until the pictures are regenerated and reviewed.
 
+`gates.yml` was assigned to the design work, so it is the one file outside the look
+that this branch edits: the `screens` job is new, and `packages/bmp_ui` joined the
+`dart` job's pub get, analyze and test lists. Whoever else owns that workflow should
+expect to resolve it rather than overwrite it.
+
 Two local notes for whoever runs this on a machine with an older Flutter. The
 `hub_page_test` and `source_page_test` failures about a pending Timer are the
 poll timer in `HubController.startPolling` and `SourceController`, and they do not
