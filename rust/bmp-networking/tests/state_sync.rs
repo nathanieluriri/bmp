@@ -1073,3 +1073,73 @@ async fn a_forged_reject_while_live_makes_the_phone_ask() {
 
     stop.store(true, Ordering::Relaxed);
 }
+
+/// The other half of the same clause, and the reason a probe is not enough on its own. The
+/// silence ladder measures how long it is since the hub last had a chance to speak, and
+/// `apply_datagram` starts that clock for every datagram from the hub's address, including the
+/// plaintext `Reject` that the very next lines refuse to believe. A hub which has forgotten this
+/// phone does not go quiet: it answers every audio packet with an unsigned reject. So being
+/// refused is the one case where the ladder can never fire, and the phone goes on claiming a
+/// stream for a PC that says it has no such slot. That is B1's symptom with a better excuse: a
+/// rumour cannot be the evidence that a silence was only a pause.
+#[tokio::test]
+async fn being_rejected_is_not_being_answered() {
+    let (hub, stop) = spawn("rumour", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-rumour"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert!(s.is_live(), "a refusal is only a rumour during a session");
+
+    // Prove the promise before reading anything into its absence, as the wait case does: a hub
+    // that was never heartbeating says nothing all session, and that is not a dropout.
+    let until = Instant::now() + Duration::from_millis(700);
+    while wire.delivered(MsgKind::Status) == 0 && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert!(
+        wire.delivered(MsgKind::Status) > 0,
+        "the hub has to have been answering this session before its silence can mean anything"
+    );
+
+    // The PC stops saying anything sealed but keeps talking: an unsigned reject arrives about as
+    // often as a hub that no longer holds this slot would answer each audio packet.
+    wire.set_mute(true);
+    let began = Instant::now();
+    let mut last_said = Instant::now();
+    let until = began + Duration::from_millis(4_500);
+    while s.is_live() && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+        // Stop arguing once the ladder has moved the state, so this test says nothing about what a
+        // reject ought to do to a phone that is already reconnecting. That is a different question
+        // and it needs its own answer rather than being settled by whatever this loop last sent.
+        if !s.is_live() {
+            break;
+        }
+        if last_said.elapsed() >= Duration::from_millis(250) {
+            wire.to_phone(&reject_packet(RejectReason::NotPaired, 0)).await;
+            last_said = Instant::now();
+        }
+    }
+    let took = began.elapsed();
+
+    assert!(
+        !s.is_live(),
+        "rejects kept refreshing the silence clock: the phone still says {:?} after {took:?}",
+        s.state()
+    );
+    assert_eq!(
+        s.state(),
+        SenderState::Reconnecting,
+        "only a sealed message may say refused, a plaintext one may only cause doubt: {:?}",
+        s.state()
+    );
+    assert!(
+        took < Duration::from_millis(3_500),
+        "the plan demotes after two seconds of no status; this took {took:?}"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
