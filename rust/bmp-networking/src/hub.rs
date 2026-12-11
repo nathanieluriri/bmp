@@ -426,6 +426,28 @@ struct Candidate {
     caps: u32,
 }
 
+impl Candidate {
+    /// Seal the `Goodbye` that ends a handshake nobody completed.
+    ///
+    /// A candidate is not something the user ever agreed to, but it does hold real
+    /// keys, so this is the one thing the phone on the other end can believe. Without
+    /// it, the next answer that phone draws is the hub's plaintext `Reject` for an
+    /// address owning nothing, which says it was never paired. That is a refusal it
+    /// never received: the PC let the handshake run out.
+    fn farewell(&mut self, reason: EndReason) -> Option<Vec<u8>> {
+        let seq = self.send.next_control();
+        seal_control(
+            &self.session,
+            MsgKind::Goodbye,
+            self.stream_id,
+            seq,
+            &[reason as u8],
+        )
+        .inspect_err(|e| log::warn!("bmp hub: cannot seal a candidate goodbye: {e}"))
+        .ok()
+    }
+}
+
 /// Per-source-address `Hello` rate limiting.
 #[derive(Default)]
 struct HelloLimiter {
@@ -1374,7 +1396,7 @@ impl Hub {
     }
 
     fn on_tick(&self) {
-        let (expired, beats) = {
+        let (expired, beats, aged_out) = {
             let Ok(mut inner) = self.inner.lock() else {
                 return;
             };
@@ -1465,14 +1487,31 @@ impl Hub {
             inner
                 .pending
                 .retain(|_, p| p.established_at.elapsed() < self.cfg.pending_ttl);
+            // An aged-out handshake has to say so itself, before it is gone. Once the
+            // candidate is dropped, the only thing the phone can draw from the PC is a
+            // plaintext `Reject` saying it was never paired, and an awaiting phone has
+            // no grounds to doubt that, so it ends as refused rather than expired. The
+            // sealed farewell goes out first so it cannot lose the race to that reject.
+            let aged: Vec<(SocketAddr, Vec<u8>)> = inner
+                .candidates
+                .iter_mut()
+                .filter(|c| c.created.elapsed() >= self.cfg.candidate_ttl)
+                .filter_map(|c| {
+                    let addr = c.key.addr;
+                    c.farewell(EndReason::Expired).map(|p| (addr, p))
+                })
+                .collect();
             // A candidate that never proves key possession is dropped, and its
             // `Session` zeroises with it.
             inner
                 .candidates
                 .retain(|c| c.created.elapsed() < self.cfg.candidate_ttl);
-            (out, beats)
+            (out, beats, aged)
         };
         for (addr, packet) in beats {
+            self.send(packet, addr);
+        }
+        for (addr, packet) in aged_out {
             self.send(packet, addr);
         }
         for (id, dev, reason, goodbye, key) in expired {
