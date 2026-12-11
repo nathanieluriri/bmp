@@ -61,6 +61,20 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
+  # See the note in apps/desktop/pubspec.yaml: BmpSans is declared app-local so
+  # the name resolves in a build, in tests, and in golden screenshots.
+  fonts:
+    - family: BmpSans
+      fonts:
+        - asset: assets/fonts/roboto-regular.ttf
+          weight: 400
+        - asset: assets/fonts/roboto-medium.ttf
+          weight: 500
+        - asset: assets/fonts/roboto-bold.ttf
+          weight: 700
+        - asset: assets/fonts/roboto-black.ttf
+          weight: 900
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

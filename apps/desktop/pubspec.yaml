@@ -65,6 +65,22 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
+  # Declared here as well as in packages/bmp_ui: the family an app actually gets
+  # depends on the merged manifest, and a dependency package's alias lands on a
+  # prefixed path. Re-declaring it app-local is what makes the same name resolve
+  # in an app build, in this app's tests, and in the golden screenshots.
+  fonts:
+    - family: BmpSans
+      fonts:
+        - asset: assets/fonts/roboto-regular.ttf
+          weight: 400
+        - asset: assets/fonts/roboto-medium.ttf
+          weight: 500
+        - asset: assets/fonts/roboto-bold.ttf
+          weight: 700
+        - asset: assets/fonts/roboto-black.ttf
+          weight: 900
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

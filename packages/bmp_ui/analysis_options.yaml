@@ -1,0 +1,14 @@
+# Lints for bmp_ui. The rule set is the apps' own, so one `flutter analyze` pass
+# means the same thing in every package.
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+
+linter:
+  rules:
+    always_declare_return_types: true
+    avoid_redundant_argument_values: true
+    prefer_final_locals: true
+    unnecessary_parenthesis: true

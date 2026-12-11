@@ -1,0 +1,35 @@
+name: bmp_ui
+description: "BMP's design system: the sakuga-derived look, its components, and the screen contract both apps build on."
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.14.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  # The same lint set both apps already resolve, so the new package is analyzed
+  # by the same rules rather than a fourth standard.
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  # Bundled so CI golden screenshots render real glyphs on a runner with no font
+  # config, rather than falling back to the test font. Apache 2.0; the notice is
+  # next to the files.
+  fonts:
+    - family: BmpSans
+      fonts:
+        - asset: assets/fonts/roboto-regular.ttf
+          weight: 400
+        - asset: assets/fonts/roboto-medium.ttf
+          weight: 500
+        - asset: assets/fonts/roboto-bold.ttf
+          weight: 700
+        - asset: assets/fonts/roboto-black.ttf
+          weight: 900
