@@ -6,8 +6,8 @@ callback a screen fires, and where each one comes from in `packages/bmp_bridge`.
 
 It is written for whoever does the integration, and it is honest about the parts
 the backend cannot answer yet. Those are collected in section 8. Nothing there is
-a blocker for the current app: the adapter can ship with the interim rules and
-swap them as each ask lands.
+a blocker for the current app: the adapter can ship with the guesses marked in
+sections 4, 5 and 6 and drop each one as its ask lands.
 
 ## 1. Where everything lives
 
@@ -284,7 +284,10 @@ port there.
 ## 8. What the backend still lacks
 
 In the order I would want them, with the smallest change that fixes each. None of
-these are in my ownership, which is why they are here instead of in a patch.
+these are in my ownership, which is why they are here instead of in a patch. Asks
+1, 4 and 5 are not my invention either: `rust/bmp-bridge/tests/hub_truth.rs` is on
+the base branch and reads those fields by name, so `cargo test --workspace` fails
+to compile there until they land.
 
 1. **`SourceStateDto` should carry the phone's own grade.** The word half of this
    has landed: `state_dto` copies `view.ui.as_str()`, so `st.state` is a `UiState`
@@ -293,7 +296,9 @@ these are in my ownership, which is why they are here instead of in a patch.
    `view.health.as_str()`. It is `graded()` inside `rust/bmp-networking/src/source.rs`,
    so it already answers `Offline` for `idle`, `refused` and `ended`, which is the
    rule the phone screen wants and is currently recomputing in Dart. Until then the
-   adapter guesses health from the queue and the counters, as section 5 says.
+   adapter guesses health from the queue and the counters, as section 5 says. The
+   test already reads `first.health` off a `SourceStateDto`, plus four figures that
+   row is missing beside it: `audio_age_ms`, `hub_jitter_ms`, `loss_bp`, `depth_ms`.
 
 2. **A refusal and an end should arrive as reasons, not prose.**
    `SenderState::Rejected(RejectReason)` and `Disconnected(EndReason)` carry the
@@ -315,13 +320,16 @@ these are in my ownership, which is why they are here instead of in a patch.
    phone in `Status.health`, then drops it on the floor on the way to Dart.
    `HubPeer` should expose it and `peer_dto` should copy it. Without it the PC
    screen guesses health from `stale`, `underruns`, and latency, which is a
-   different measurement than the one the sender is graded on.
+   different measurement than the one the sender is graded on. The test compares the
+   two words side by side, which is the whole point of item 9: one link must not get
+   two grades.
 
 5. **Sequence holes should reach Dart.** The hub counts loss in basis points
    (`Status.loss_bp`) and the sender counts queue drops
    (`SourceView.dropped_frames`), but nothing reports packets that never arrived.
    `PeerDto` has no field for it, so the PC's "dropped" number is auth failures
-   standing in for the real thing.
+   standing in for the real thing. The test wants `loss_bp` on both rows, on the
+   assumption the two ends can be compared.
 
 6. **A test sound.** The welcome tour wants to play something through the endpoint
    a person just picked, and the bridge has no call that produces a sound.
@@ -348,8 +356,10 @@ message as `startupError`, which is what `bridgeError` reads.
   phone. On the PC a person who moves to Settings with a missing library sees a form
   that cannot save anything, with nothing saying why. Moving it to `BmpPcShell` is the
   fix, and it touches one widget and no view model.
-- The phone's `drops` and `health` will change the moment asks 1 and 5 land. They
-  are guesses now, and the preview data is labelled to make that visible.
+- The phone's `drops` and `health` are guesses today, and the PC's `health` is a
+  guess too. Ask 1 fixes the phone's grade, ask 4 the PC's, and both screens then
+  print the number the transport actually measured. The preview data is labelled to
+  make the guessing visible.
 - `BmpOutputDevice.kind` picks an icon from a name match. A device with an
   unusual name gets the generic speaker glyph, which is wrong but harmless.
 - The firewall screen explains and links. It cannot install a rule, because the
