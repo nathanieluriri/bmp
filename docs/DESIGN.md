@@ -21,7 +21,8 @@ its own geometric sound-effect words, described in section 6.
 6. Effects layer
 7. Screens and states
 8. Accessibility
-9. Known gaps
+9. Name and icon
+10. Known gaps
 
 ## 1. Reading the reference
 
@@ -325,7 +326,41 @@ count of phones is a count of phones, not "N peers".
 - **Text scaling.** Layouts are tested at 1.0 and 1.3 scale; plates grow with their
   content instead of clipping it.
 
-## 9. Known gaps
+## 9. Name and icon
+
+The app is **BMP**, in caps, everywhere a person sees it: the launcher label,
+the window title, the header on the welcome screen. Not `bmp_desktop`, not
+Bluetooth Multipoint. The expansion belongs in the README, not on a button.
+
+- Android: `android:label` in `apps/mobile/android/app/src/main/AndroidManifest.xml`.
+- Windows: the caption in `apps/desktop/windows/runner/main.cpp`, and
+  `ProductName` plus `FileDescription` in `Runner.rc`. The executable is still
+  `bmp_desktop.exe`, because the build scripts and the release zip name it.
+- The package names in the two pubspecs stay `bmp_desktop` and `bmp_mobile`.
+  They are import paths, not branding.
+
+The mark is a phone sending sound outward, which is the whole product, drawn
+from the same tokens as the screens: dark plate, ink outline, one hard offset
+shadow, three arcs with the outer one in the accent. It is generated, not
+painted by hand, so it cannot drift from the palette without somebody choosing
+to:
+
+```sh
+python packages/bmp_ui/tool/make_icons.py
+```
+
+That writes the five Android densities and `app_icon.ico` for the Windows
+runner. The drawing is at 1024 and resampled, because an arc stroked at 48 px is
+a staircase. Below about 32 px the arcs stop resolving and the phone silhouette
+carries the icon, which is why the silhouette is thick and the outline is the
+brightest thing on the plate.
+
+The launch background is the palette background, in `res/values/colors.xml` and
+`res/values-night/colors.xml`. Android paints the window before Flutter draws a
+frame, so a white flash on a dark app is a flash the design system cannot take
+back.
+
+## 10. Known gaps
 
 - The typeface is Roboto, bundled so CI renders real glyphs. A display face with a brush
   or marker cut would carry the language much further; that needs an asset decision, so it
@@ -337,5 +372,6 @@ count of phones is a count of phones, not "N peers".
 - The 3D debris in `yutaponCubes`, `smokePlume`, `capeVortex` and the other v2 effects are
   not ported. They are loud enough to be a project of their own and BMP has no screen that
   needs a crater.
-- No app icon art yet beyond a drawn vector mark. Section 2 of `docs/INTEGRATION.md` lists
-  what a real icon pass should replace.
+- The icon has no adaptive (foreground and background layer) variant, so a launcher that
+  masks to a circle or a squircle crops the plate rather than the mark. The mark sits inside
+  the middle 70% so nothing important is lost, but the rounded plate becomes a circle.

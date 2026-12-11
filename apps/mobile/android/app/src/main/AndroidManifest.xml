@@ -15,7 +15,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <application
-        android:label="bmp_mobile"
+        android:label="BMP"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
