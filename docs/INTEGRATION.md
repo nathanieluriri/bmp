@@ -13,7 +13,7 @@ sections 4, 5 and 6 and drop each one as its ask lands.
 
 | Path | What it is |
 |---|---|
-| `packages/bmp_ui/` | The design system: palette, tokens, type, theme, motion, effects, 20 components, gallery |
+| `packages/bmp_ui/` | The design system: palette, tokens, type, theme, motion, effects, 21 components, gallery |
 | `apps/desktop/lib/ui/` | PC screens, view models, fake states |
 | `apps/desktop/lib/main_preview.dart` | Preview harness with a state switcher. Not shipped |
 | `apps/mobile/lib/ui/` | Phone screens, view models, fake states |
