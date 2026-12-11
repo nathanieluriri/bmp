@@ -495,6 +495,11 @@ fn engine_dto(s: &EngineStats) -> EngineDto {
 /// peer that has been approved but has not sent audio yet exists only on one of
 /// them — hence the join rather than trusting either list alone.
 fn peer_dto(p: &HubPeer, snap: Option<&SourceSnapshot>) -> PeerDto {
+    // Item 10: a code that reaches a screen is a code a log line could repeat, so the writer
+    // is told about it here rather than in the thread that might print it.
+    if !p.sas.is_empty() {
+        crate::logfile::register_secret(&p.sas);
+    }
     PeerDto {
         device_id: device_hex(&p.device_id),
         name: p.name.clone(),
@@ -585,14 +590,14 @@ fn snapshot(hr: &HubRuntime) -> HubStateDto {
     let pending = hub
         .pending()
         .iter()
-        .map(|(id, name, sas)| PendingDto {
-            device_id: device_hex(&id.0),
-            name: name.clone(),
-            platform: hub
-                .peer_for(id.0)
-                .map(|p| p.platform)
-                .unwrap_or_default(),
-            sas: sas.clone(),
+        .map(|(id, name, sas)| {
+            crate::logfile::register_secret(sas);
+            PendingDto {
+                device_id: device_hex(&id.0),
+                name: name.clone(),
+                platform: hub.peer_for(id.0).map(|p| p.platform).unwrap_or_default(),
+                sas: sas.clone(),
+            }
         })
         .collect();
     HubStateDto {
@@ -1220,6 +1225,9 @@ fn state_dto(view: &SourceView, hub: &str) -> SourceStateDto {
     // longer claims a session, so the grade and the four numbers cannot disagree with the state
     // word beside them.
     let report = view.hub_heartbeat();
+    if !view.sas.is_empty() {
+        crate::logfile::register_secret(&view.sas);
+    }
     // Ask 2: the reason is part of the state word's own enum, so it is read from the same place
     // `state` is. Nothing else can put a refusal code beside "streaming".
     let reason = match &view.ui {
@@ -1281,4 +1289,38 @@ pub async fn stop_source() -> Result<SourceStateDto, String> {
     out.hub_jitter_ms = None;
     drop(rt);
     Ok(out)
+}
+
+// ------------------------------------------------------------- log file ---
+
+/// Starts this process's log file and returns where it is, or the empty string when it
+/// could not be started. An empty `dir` is the per-user default, the same one the peer
+/// store uses. Safe to call on every launch: the second call changes nothing.
+///
+/// The writer is a background thread behind a bounded queue, so no call in this crate
+/// waits for a disk. When the queue is full a line is dropped and counted, never delayed.
+#[frb(sync)]
+pub fn init_logging(dir: String) -> String {
+    crate::logfile::init(&dir)
+}
+
+/// Where the log file is now, or the empty string when there is none.
+#[frb(sync)]
+pub fn log_path() -> String {
+    crate::logfile::path()
+}
+
+/// Copies the log and its rotations into `dest_dir` and returns the copy of the live file.
+/// An empty `dest_dir` means the folder the log already lives in. Nothing is removed, so an
+/// export cannot take a person's diagnosis away with it.
+#[frb(sync)]
+pub fn export_log(dest_dir: String) -> Result<String, String> {
+    crate::logfile::export(&dest_dir)
+}
+
+/// Moves the file between recording the pairing chatter and not. Returns false when there
+/// is no log to write to, so a screen can stop offering a switch that does nothing.
+#[frb(sync)]
+pub fn set_debug_log(on: bool) -> bool {
+    crate::logfile::set_verbose(on)
 }

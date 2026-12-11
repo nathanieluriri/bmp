@@ -24,7 +24,7 @@ use bmp_common::{
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -281,6 +281,10 @@ struct Slot {
 /// the link, so a healthy session can never look dead from a missing heartbeat.
 const STATUS_REPEAT: Duration = Duration::from_millis(500);
 
+/// How many of the hub's 250 ms ticks between the counters line, which is the same five seconds
+/// the phone keeps. See [`Hub::on_tick`].
+const COUNTER_TICKS: u32 = 20;
+
 impl Slot {
     /// Seal the heartbeat that tells this phone what the PC actually sees.
     ///
@@ -522,6 +526,9 @@ pub struct Hub {
     sink: Arc<dyn SourceSink>,
     store: Mutex<PeerStore>,
     inner: Mutex<Inner>,
+    /// Ticks since the hub started, so the counters line can keep its own five seconds without
+    /// a second timer in the `select!`.
+    ticks: AtomicU32,
     tx: UnboundedSender<Command>,
     rx: Mutex<Option<UnboundedReceiver<Command>>>,
 }
@@ -566,6 +573,7 @@ impl Hub {
             sink,
             store: Mutex::new(store),
             inner: Mutex::new(Inner::default()),
+            ticks: AtomicU32::new(0),
             tx,
             rx: Mutex::new(Some(rx)),
         })
@@ -1574,6 +1582,23 @@ impl Hub {
                 ep.handle.set_streaming(false);
             }
             self.sink.detach(id);
+        }
+        // Item 10: the hub's own account of the link, once every twenty ticks. The state changes
+        // above are sentences; this is the row a reader compares them against, and it is what
+        // makes "the phone says it sent, the PC says it heard" answerable after the fact.
+        if self.ticks.fetch_add(1, Ordering::Relaxed) % COUNTER_TICKS == COUNTER_TICKS - 1 {
+            let st = self.stats();
+            log::info!(
+                "bmp hub: {} peers, {} streaming, {} pending, {} packets, \
+                 {} bytes, {} refusals, {} rejects",
+                st.peers,
+                st.streaming,
+                st.pending_pairings,
+                st.packets,
+                st.bytes,
+                st.auth_failures,
+                st.rejected,
+            );
         }
     }
 

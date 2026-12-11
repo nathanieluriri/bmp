@@ -41,6 +41,11 @@ const QUEUE_FLOATS: usize =
 /// lands, because every wait the task takes is bounded and each one is followed by a check.
 const TICK: Duration = Duration::from_millis(50);
 
+/// How many ticks between the counters line. Item 10 moved these numbers out of the UI and
+/// into the log file, and one line every five seconds is the fastest thing that still shows a
+/// stutter starting while leaving room in a rotated file for the state changes around it.
+const COUNTER_TICKS: u32 = 100;
+
 /// The wait for `Ready` that [`Sender::connect`] is allowed to make on its own. The task does
 /// the actual waiting for a human, in ticks, so it can publish and be interrupted; this only
 /// has to be long enough to catch an answer that arrives immediately.
@@ -498,6 +503,7 @@ async fn run(
     let mut doubt: Option<Instant> = None;
     let mut last_try: Option<Instant> = None;
     let mut gap = REPAIR_GAP_FIRST;
+    let mut ticks: u32 = 0;
     while !stopped(&inner) {
         // Anything past the send-ahead window goes first, and the clock anchor moves with it:
         // the loop does not owe the wire audio it has just decided is too late to play.
@@ -556,6 +562,29 @@ async fn run(
         } else {
             doubt = None;
             gap = REPAIR_GAP_FIRST;
+        }
+        ticks = ticks.wrapping_add(1);
+        if ticks % COUNTER_TICKS == 0 {
+            let st = sender.stats();
+            // The hub's age figure is read through `audio_age()` rather than off the raw
+            // counter, because the raw one is the `u32::MAX` sentinel until a heartbeat says
+            // otherwise, and printing that would claim the audio stopped an hour ago.
+            let age = match sender.hub_status().and_then(|s| s.audio_age()) {
+                Some(ms) => ms.to_string(),
+                None => "-".to_string(),
+            };
+            log::info!(
+                "bmp source: {} ({}), {} packets, {} ms queued, {} frames dropped, \
+                 {} bp loss, {} ms deep, audio age {} ms",
+                sender.ui_state().as_str(),
+                sender.health().as_str(),
+                st.packets,
+                queue_ms(held(&inner.queue).len()),
+                inner.dropped.load(Ordering::Relaxed),
+                st.loss_bp,
+                st.depth_ms,
+                age,
+            );
         }
         publish(&inner, &mut sender);
         tokio::time::sleep(TICK).await;
