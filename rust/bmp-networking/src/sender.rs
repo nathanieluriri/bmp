@@ -17,8 +17,8 @@ use crate::transport::UdpLink;
 use bmp_common::{
     decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Health,
     HealthTracker, Hello, Identity, LinkSample, MsgKind, PeerRecord, Reader, Ready, RejectReason,
-    ReplayGuard, SendSeq, Session, Stats, Status, Writer, CAP_SEQ_NAMESPACE, CAP_STATUS,
-    FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS, STANDARD_SAMPLE_RATE,
+    ReplayGuard, SendSeq, Session, Stats, Status, Writer, AUDIO_AGE_UNMEASURED, CAP_SEQ_NAMESPACE,
+    CAP_STATUS, FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS, STANDARD_SAMPLE_RATE,
 };
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -169,6 +169,21 @@ impl UiState {
     /// on. Once the answer is in, a code still printed is a lie about what is happening.
     pub fn shows_pairing_code(&self) -> bool {
         matches!(self, UiState::ComparingCode | UiState::WaitingForApproval)
+    }
+
+    /// Whether this word still claims a session, which is the same question as whether anything
+    /// about a link may be printed beside it.
+    ///
+    /// Item 9's rule, written once. A grade is a reading of a link and the PC's figures are
+    /// readings of this phone's audio, so the three words that say there is no session cannot
+    /// carry either: `Connecting`, `ComparingCode`, `WaitingForApproval` and the quiet
+    /// `ConnectedQuiet` all describe a live session that can be poor, while `Idle`, `Refused` and
+    /// `Ended` only remember one. The published grade (`source.rs::graded`), a dead owner's row
+    /// (`SourceView::owner_gone`) and the figures on the row (`SourceView::hub_heartbeat`) all
+    /// ask this instead of each keeping its own list, which is how two fields on one row used to
+    /// disagree about whether a link existed.
+    pub fn has_session(&self) -> bool {
+        !matches!(self, UiState::Idle | UiState::Refused(_) | UiState::Ended(_))
     }
 }
 
@@ -370,6 +385,11 @@ impl Sender {
 
     /// The hub's latest heartbeat, once one has arrived. `None` means the PC has said
     /// nothing about this session since the handshake, which is itself the answer.
+    ///
+    /// Item 9 reads the figures through this rather than through the four copies `SenderStats`
+    /// keeps: a screen has to be able to ask whether the PC said anything at all, which four
+    /// separate zeroes cannot answer, since a hub that counted no loss and a hub that never
+    /// looked both arrive as `0`.
     pub fn hub_status(&self) -> Option<Status> {
         self.status
     }
@@ -423,7 +443,9 @@ impl Sender {
         let seen = self.status;
         let sample = LinkSample {
             loss_bp: seen.map(|s| s.loss_bp).unwrap_or(u16::MAX),
-            audio_age_ms: seen.map(|s| s.audio_age_ms).unwrap_or(u32::MAX),
+            audio_age_ms: seen
+                .map(|s| s.audio_age_ms)
+                .unwrap_or(AUDIO_AGE_UNMEASURED),
             rtt_ms: None,
             peer_speaking: self
                 .last_auth

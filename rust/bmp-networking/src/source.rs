@@ -14,7 +14,7 @@
 use crate::sender::{Sender, SenderConfig, SenderState, SenderStats, UiState};
 use crate::transport::UdpLink;
 use bmp_common::{
-    DeviceId, Health, Identity, PeerRecord, FRAMES_PER_PACKET, STANDARD_CHANNELS,
+    DeviceId, Health, Identity, PeerRecord, Status, FRAMES_PER_PACKET, STANDARD_CHANNELS,
     STANDARD_SAMPLE_RATE,
 };
 use std::collections::VecDeque;
@@ -74,6 +74,13 @@ pub struct SourceView {
     /// This phone's grade of the link, capped by whatever the PC said about it, and `Offline`
     /// whenever the word above says there is no session to grade. See [`graded`].
     pub health: Health,
+    /// The PC's newest sealed heartbeat, kept private on purpose: read
+    /// [`SourceView::hub_heartbeat`], which is the version of it that agrees with `ui`.
+    ///
+    /// The four figures a screen shows beside a grade come out of this one message, so its
+    /// absence is a single fact rather than four zeroes that a hub which never looked and a hub
+    /// that measured a perfect link have in common. Item 9.
+    hub_status: Option<Status>,
     /// The 6 digit pairing code, empty until keys are derived.
     pub sas: String,
     /// Bytes one audio datagram carries for the negotiated codec, 0 before there is one.
@@ -102,6 +109,21 @@ impl SourceView {
         now_ms().saturating_sub(self.updated_unix_ms)
     }
 
+    /// What the PC last sealed about this stream, or nothing if this row no longer claims a
+    /// session.
+    ///
+    /// The second half matters as much as the first. A phone that said goodbye keeps the last
+    /// heartbeat it received, and printing its loss and depth beside a word that says the link is
+    /// over is item 9's two-vocabulary bug with numbers instead of words. The grade beside it is
+    /// already `Offline` for the same reason, through [`UiState::has_session`].
+    pub fn hub_heartbeat(&self) -> Option<Status> {
+        if self.ui.has_session() {
+            self.hub_status
+        } else {
+            None
+        }
+    }
+
     /// Stop claiming anything that needs somebody to be running this session.
     ///
     /// The handle calls this on a read, not the task on its way out, because a task cannot report
@@ -116,7 +138,7 @@ impl SourceView {
     /// `updated_unix_ms` is left alone on purpose. A row nobody is writing has to keep aging, since
     /// age is how a reader tells a dead owner from a slow one.
     fn owner_gone(&mut self) {
-        if matches!(self.ui, UiState::Idle | UiState::Refused(_) | UiState::Ended(_)) {
+        if !self.ui.has_session() {
             return;
         }
         self.stats.end_session();
@@ -221,6 +243,7 @@ pub fn spawn_source(
             },
             ui: UiState::Connecting,
             health: Health::Offline,
+            hub_status: None,
             sas: String::new(),
             datagram_bytes: 0,
             error: String::new(),
@@ -299,9 +322,10 @@ fn settled(sender: &Sender) -> bool {
 /// them, which is the same answer `owner_gone` gives a source whose task died. A stopped phone
 /// and a dead one must not report two different nothings.
 fn graded(sender: &Sender) -> Health {
-    match sender.ui_state() {
-        UiState::Idle | UiState::Refused(_) | UiState::Ended(_) => Health::Offline,
-        _ => sender.health(),
+    if sender.ui_state().has_session() {
+        sender.health()
+    } else {
+        Health::Offline
     }
 }
 
@@ -310,6 +334,7 @@ fn publish(inner: &Inner, sender: &mut Sender) {
         stats: sender.stats().clone(),
         ui: sender.ui_state(),
         health: graded(sender),
+        hub_status: sender.hub_status(),
         sas: sender.sas(),
         datagram_bytes: sender.datagram_bytes() as u32,
         error: held(&inner.error).clone(),

@@ -9,6 +9,12 @@ import 'dart:typed_data';
 
 import 'bmp_bridge.dart';
 
+/// A hub's row for one phone, as the bridge would have returned it.
+///
+/// Item 9: a grade and the figures come out of one sealed heartbeat, so a fake
+/// that prints one without the other is scripting a row the bridge cannot send.
+/// `health: ''` is the honest shape for "no heartbeat has gone out yet", and it
+/// belongs with null figures.
 PeerDto fakePeer({
   String deviceId = '0011223344556677',
   String name = 'Pixel 8',
@@ -26,6 +32,10 @@ PeerDto fakePeer({
   int lastRxMs = 4,
   int depthMs = 82,
   int underruns = 0,
+  String health = 'great',
+  int? lossBp = 0,
+  int? audioAgeMs = 40,
+  int? jitterMs = 6,
 }) =>
     PeerDto(
       deviceId: deviceId,
@@ -53,6 +63,10 @@ PeerDto fakePeer({
       underruns: BigInt.from(underruns),
       meanLatencyMs: 74.5,
       maxLatencyMs: 121.0,
+      health: health,
+      lossBp: lossBp,
+      audioAgeMs: audioAgeMs,
+      jitterMs: jitterMs,
     );
 
 PendingDto fakePending({
@@ -180,6 +194,12 @@ HubStateDto fakeHubState({
 /// `sas` defaults to empty on purpose: Rust blanks the pairing code in the row unless the state
 /// word is one a person still has something to do with, so a fake that carried a code with
 /// every state would let a test pass against a row the bridge can never send.
+///
+/// Item 9 adds the same rule twice more: the grade is `offline` exactly when
+/// the state word says there is no session to grade, and the PC's four figures
+/// are present exactly when a heartbeat was sealed under that session. Both are
+/// enforced in Rust, so a free-mixing fake would hide a widget test passing
+/// against a row that cannot arrive.
 SourceStateDto fakeSourceState({
   bool running = true,
   String state = 'streaming',
@@ -190,6 +210,11 @@ SourceStateDto fakeSourceState({
   int queueMs = 12,
   int droppedFrames = 0,
   String error = '',
+  String health = 'great',
+  int? lossBp = 0,
+  int? depthMs = 82,
+  int? audioAgeMs = 40,
+  int? hubJitterMs = 6,
 }) =>
     SourceStateDto(
       running: running,
@@ -207,6 +232,11 @@ SourceStateDto fakeSourceState({
       queueMs: BigInt.from(queueMs),
       droppedFrames: BigInt.from(droppedFrames),
       error: error,
+      health: health,
+      lossBp: lossBp,
+      depthMs: depthMs,
+      audioAgeMs: audioAgeMs,
+      hubJitterMs: hubJitterMs,
     );
 
 /// Records commands and replays scripted snapshots.
@@ -401,5 +431,10 @@ extension on SourceStateDto {
         queueMs: queueMs,
         droppedFrames: droppedFrames,
         error: error,
+        health: health,
+        lossBp: lossBp,
+        depthMs: depthMs,
+        audioAgeMs: audioAgeMs,
+        hubJitterMs: hubJitterMs,
       );
 }

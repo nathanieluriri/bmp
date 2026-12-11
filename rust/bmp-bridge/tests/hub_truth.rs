@@ -40,10 +40,10 @@ fn tone(ms: usize, freq: f32) -> Vec<f32> {
 /// turns `port: 0` into `DEFAULT_PORT` on purpose (a hub that is to be announced needs a fixed
 /// port), and that port belongs to a real receiver: a desktop hub or the e2e scripts holding it on
 /// the same machine would make this test fail with "no link", which is a lie about item 9.
-fn free_port() -> u32 {
+fn free_port() -> u16 {
     let sock =
         UdpSocket::bind("127.0.0.1:0").expect("this machine hands out an ephemeral UDP port");
-    sock.local_addr().expect("the port it bound").port() as u32
+    sock.local_addr().expect("the port it bound").port()
 }
 
 /// A hub keeps its private key beside the trust store, so a stale directory here would mean a

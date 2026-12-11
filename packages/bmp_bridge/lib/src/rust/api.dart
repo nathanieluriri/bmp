@@ -506,6 +506,28 @@ class PeerDto {
   final double meanLatencyMs;
   final double maxLatencyMs;
 
+  /// Item 9's grade word for this uplink, spelled as `Health::as_str` spells it: offline | weak
+  /// | good | great. It is this hub's own reading of the stream it is receiving, which is the
+  /// same number it seals into the heartbeat the phone shows, so the two screens grade one link
+  /// and can disagree loudly rather than quietly.
+  ///
+  /// Empty until a heartbeat has actually been sealed for this peer. A tracker that has never
+  /// been read starts at "weak", and printing that would be a measurement nobody took.
+  final String health;
+
+  /// Holes this hub counted in this peer's sequence numbers, in basis points (100 bp = 1%), from
+  /// that same heartbeat. `None` means no heartbeat yet, not a clean link.
+  final int? lossBp;
+
+  /// ms since this peer's audio last decoded here, as this hub measured it. `None` covers both
+  /// "no heartbeat yet" and "this hub has never decoded anything from this phone", which a screen
+  /// shows the same way: nothing to report.
+  final int? audioAgeMs;
+
+  /// How uneven this peer's arrivals have been here, in ms. `None` means not measured, which is
+  /// a different sentence from 0 ms.
+  final int? jitterMs;
+
   const PeerDto({
     required this.deviceId,
     required this.name,
@@ -532,6 +554,10 @@ class PeerDto {
     required this.underruns,
     required this.meanLatencyMs,
     required this.maxLatencyMs,
+    required this.health,
+    this.lossBp,
+    this.audioAgeMs,
+    this.jitterMs,
   });
 
   static Future<PeerDto> default_() =>
@@ -563,7 +589,11 @@ class PeerDto {
       level.hashCode ^
       underruns.hashCode ^
       meanLatencyMs.hashCode ^
-      maxLatencyMs.hashCode;
+      maxLatencyMs.hashCode ^
+      health.hashCode ^
+      lossBp.hashCode ^
+      audioAgeMs.hashCode ^
+      jitterMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -594,7 +624,11 @@ class PeerDto {
           level == other.level &&
           underruns == other.underruns &&
           meanLatencyMs == other.meanLatencyMs &&
-          maxLatencyMs == other.maxLatencyMs;
+          maxLatencyMs == other.maxLatencyMs &&
+          health == other.health &&
+          lossBp == other.lossBp &&
+          audioAgeMs == other.audioAgeMs &&
+          jitterMs == other.jitterMs;
 }
 
 /// A pairing that is waiting for the user.
@@ -789,6 +823,29 @@ class SourceStateDto {
   final BigInt droppedFrames;
   final String error;
 
+  /// Item 9's grade word: offline | weak | good | great, spelled as `Health::as_str` spells it.
+  /// This phone's own reading, capped by whatever the PC sealed about the same stream, and
+  /// `offline` exactly when `state` says there is no session to grade. The two fields are
+  /// derived from one another on the Rust side, so a screen cannot print "ended" beside "great".
+  final String health;
+
+  /// The PC's four figures, from its newest sealed heartbeat, or none of them.
+  ///
+  /// They are nullable because absence is a fact a screen has to say: `loss_bp: Some(0)` is a hub
+  /// that counted nothing missing, and `None` is a hub that has not looked or a session that is
+  /// over. Printing "0% lost" for the second one is how a dead link gets reported as a good one.
+  /// Loss is in basis points (100 bp = 1%).
+  final int? lossBp;
+
+  /// ms of this phone's audio the PC is holding for playout.
+  final int? depthMs;
+
+  /// ms since the PC last decoded this phone's audio, measured by the PC.
+  final int? audioAgeMs;
+
+  /// How uneven this phone's arrivals looked at the PC, in ms.
+  final int? hubJitterMs;
+
   const SourceStateDto({
     required this.running,
     required this.state,
@@ -805,6 +862,11 @@ class SourceStateDto {
     required this.queueMs,
     required this.droppedFrames,
     required this.error,
+    required this.health,
+    this.lossBp,
+    this.depthMs,
+    this.audioAgeMs,
+    this.hubJitterMs,
   });
 
   static Future<SourceStateDto> default_() =>
@@ -826,7 +888,12 @@ class SourceStateDto {
       lastSeq.hashCode ^
       queueMs.hashCode ^
       droppedFrames.hashCode ^
-      error.hashCode;
+      error.hashCode ^
+      health.hashCode ^
+      lossBp.hashCode ^
+      depthMs.hashCode ^
+      audioAgeMs.hashCode ^
+      hubJitterMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -847,5 +914,10 @@ class SourceStateDto {
           lastSeq == other.lastSeq &&
           queueMs == other.queueMs &&
           droppedFrames == other.droppedFrames &&
-          error == other.error;
+          error == other.error &&
+          health == other.health &&
+          lossBp == other.lossBp &&
+          depthMs == other.depthMs &&
+          audioAgeMs == other.audioAgeMs &&
+          hubJitterMs == other.hubJitterMs;
 }

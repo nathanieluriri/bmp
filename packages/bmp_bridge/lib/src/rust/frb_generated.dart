@@ -950,6 +950,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
   DeviceDto dco_decode_device_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -1135,11 +1141,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
+  }
+
+  @protected
   PeerDto dco_decode_peer_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 25)
-      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
+    if (arr.length != 29)
+      throw Exception('unexpected arr length: expect 29 but see ${arr.length}');
     return PeerDto(
       deviceId: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -1166,6 +1178,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       underruns: dco_decode_u_64(arr[22]),
       meanLatencyMs: dco_decode_f_64(arr[23]),
       maxLatencyMs: dco_decode_f_64(arr[24]),
+      health: dco_decode_String(arr[25]),
+      lossBp: dco_decode_opt_box_autoadd_u_32(arr[26]),
+      audioAgeMs: dco_decode_opt_box_autoadd_u_32(arr[27]),
+      jitterMs: dco_decode_opt_box_autoadd_u_32(arr[28]),
     );
   }
 
@@ -1227,8 +1243,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SourceStateDto dco_decode_source_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 20)
+      throw Exception('unexpected arr length: expect 20 but see ${arr.length}');
     return SourceStateDto(
       running: dco_decode_bool(arr[0]),
       state: dco_decode_String(arr[1]),
@@ -1245,6 +1261,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       queueMs: dco_decode_u_64(arr[12]),
       droppedFrames: dco_decode_u_64(arr[13]),
       error: dco_decode_String(arr[14]),
+      health: dco_decode_String(arr[15]),
+      lossBp: dco_decode_opt_box_autoadd_u_32(arr[16]),
+      depthMs: dco_decode_opt_box_autoadd_u_32(arr[17]),
+      audioAgeMs: dco_decode_opt_box_autoadd_u_32(arr[18]),
+      hubJitterMs: dco_decode_opt_box_autoadd_u_32(arr[19]),
     );
   }
 
@@ -1305,6 +1326,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_source_start_dto(deserializer));
+  }
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_u_32(deserializer));
   }
 
   @protected
@@ -1585,6 +1612,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_u_32(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   PeerDto sse_decode_peer_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_deviceId = sse_decode_String(deserializer);
@@ -1612,6 +1650,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_underruns = sse_decode_u_64(deserializer);
     var var_meanLatencyMs = sse_decode_f_64(deserializer);
     var var_maxLatencyMs = sse_decode_f_64(deserializer);
+    var var_health = sse_decode_String(deserializer);
+    var var_lossBp = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_audioAgeMs = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_jitterMs = sse_decode_opt_box_autoadd_u_32(deserializer);
     return PeerDto(
       deviceId: var_deviceId,
       name: var_name,
@@ -1638,6 +1680,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       underruns: var_underruns,
       meanLatencyMs: var_meanLatencyMs,
       maxLatencyMs: var_maxLatencyMs,
+      health: var_health,
+      lossBp: var_lossBp,
+      audioAgeMs: var_audioAgeMs,
+      jitterMs: var_jitterMs,
     );
   }
 
@@ -1728,6 +1774,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_queueMs = sse_decode_u_64(deserializer);
     var var_droppedFrames = sse_decode_u_64(deserializer);
     var var_error = sse_decode_String(deserializer);
+    var var_health = sse_decode_String(deserializer);
+    var var_lossBp = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_depthMs = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_audioAgeMs = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_hubJitterMs = sse_decode_opt_box_autoadd_u_32(deserializer);
     return SourceStateDto(
       running: var_running,
       state: var_state,
@@ -1744,6 +1795,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       queueMs: var_queueMs,
       droppedFrames: var_droppedFrames,
       error: var_error,
+      health: var_health,
+      lossBp: var_lossBp,
+      depthMs: var_depthMs,
+      audioAgeMs: var_audioAgeMs,
+      hubJitterMs: var_hubJitterMs,
     );
   }
 
@@ -1810,6 +1866,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_source_start_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self, serializer);
   }
 
   @protected
@@ -2021,6 +2083,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_u_32(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_peer_dto(PeerDto self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.deviceId, serializer);
@@ -2048,6 +2120,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.underruns, serializer);
     sse_encode_f_64(self.meanLatencyMs, serializer);
     sse_encode_f_64(self.maxLatencyMs, serializer);
+    sse_encode_String(self.health, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.lossBp, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.audioAgeMs, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.jitterMs, serializer);
   }
 
   @protected
@@ -2116,6 +2192,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.queueMs, serializer);
     sse_encode_u_64(self.droppedFrames, serializer);
     sse_encode_String(self.error, serializer);
+    sse_encode_String(self.health, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.lossBp, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.depthMs, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.audioAgeMs, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.hubJitterMs, serializer);
   }
 
   @protected

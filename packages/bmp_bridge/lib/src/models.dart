@@ -171,6 +171,43 @@ String sourceStateHint(String state) => switch (state) {
 /// phone that has captured nothing is 'connected', and must not be drawn as streaming.
 bool isLive(String state) => state == 'streaming';
 
+/// Item 9's four words, spelled as `Health::as_str` in
+/// rust/bmp-common/src/health.rs spells them. They are the only grades a screen
+/// may print, and both rows carry one: `PeerDto.health` is the hub's own reading
+/// of an uplink, `SourceStateDto.health` the phone's reading of the same link,
+/// capped by whatever the hub sealed about it.
+const List<String> healthWords = ['offline', 'weak', 'good', 'great'];
+
+/// What a link grade says to a person looking at the row.
+///
+/// The four sentences mirror the `Health` variant docs one for one, so a
+/// screen's wording cannot drift from the bar that produced the word. An empty
+/// grade says nothing, which is the correct answer for a hub row whose first
+/// heartbeat has not gone out; any other word is one this build does not know
+/// and is passed through, as `sourceStateHint` does, so the mismatch is visible
+/// instead of smoothed into a reassuring sentence.
+String healthHint(String health) => switch (health) {
+      'offline' => 'No link to the PC.',
+      'weak' => 'Something is arriving, too patchily to trust.',
+      'good' => 'Arriving, with room to spare.',
+      'great' => 'Arriving as fresh as this link can make it.',
+      _ => health,
+    };
+
+/// Item 9's figures are nullable, and `null` is not zero: it means the PC has
+/// not looked, which is a different sentence from a link that measured clean.
+/// This is the one wording for that absence.
+const String noFigure = 'no reading';
+
+/// Loss as a percentage. The wire carries basis points (100 bp = 1%) because the
+/// hub counts them in a u16, so the division happens here rather than at either
+/// end of the link.
+String formatLoss(int? bp) =>
+    bp == null ? noFigure : '${(bp / 100).toStringAsFixed(1)}% lost';
+
+/// One of item 9's ms figures, or the words that say it was never measured.
+String formatFigure(int? ms) => ms == null ? noFigure : formatMs(ms);
+
 /// A short, stable label for a device dropdown entry.
 String deviceLabel(DeviceDto d) => d.usable
     ? d.summary

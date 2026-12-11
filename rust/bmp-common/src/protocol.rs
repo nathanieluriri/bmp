@@ -576,9 +576,9 @@ pub struct Status {
     pub rev: u32,
     /// `STATUS_*` bits.
     pub flags: u16,
-    /// ms since this source's audio last decoded at the hub, or the largest value the field
-    /// can hold when none ever has. Zero audio and ancient audio are different facts, and a
-    /// screen has to be able to tell them apart.
+    /// ms since this source's audio last decoded at the hub, or [`AUDIO_AGE_UNMEASURED`] when
+    /// none ever has. Zero audio and ancient audio are different facts, and a screen has to be
+    /// able to tell them apart.
     pub audio_age_ms: u32,
     /// Holes the hub counted in this source's sequence numbers, in basis points.
     pub loss_bp: u16,
@@ -625,6 +625,12 @@ pub const STATUS_APPROVED: u16 = 1 << 1;
 pub const STATUS_MUTED: u16 = 1 << 2;
 pub const STATUS_PAUSED: u16 = 1 << 3;
 pub const STATUS_AUDIO_RECENT: u16 = 1 << 4;
+
+/// The value of [`Status::audio_age_ms`] when the hub has never decoded audio from this source.
+/// It is the largest age the field can hold rather than zero, because zero is an answer: a phone
+/// whose audio is playing right now and a phone the PC has never heard must not look the same on
+/// a screen. Paired with [`JITTER_UNMEASURED`], which is the same trick in a smaller field.
+pub const AUDIO_AGE_UNMEASURED: u32 = u32::MAX;
 
 /// The value of [`Status::jitter_ms`] when the hub has not measured this stream's arrivals.
 /// Zero is a measurement that came out even, and a phone that cannot tell the two apart
@@ -689,6 +695,17 @@ impl Status {
             None
         } else {
             Some(self.jitter_ms)
+        }
+    }
+
+    /// How stale this source's newest audio was when the hub spoke, or nothing if the hub had
+    /// never decoded any. Read through this rather than off the field: `u32::MAX` is the wire's
+    /// way of saying "no reading", and a screen that prints it shows 4294967295 ms.
+    pub fn audio_age(&self) -> Option<u32> {
+        if self.audio_age_ms == AUDIO_AGE_UNMEASURED {
+            None
+        } else {
+            Some(self.audio_age_ms)
         }
     }
 }
