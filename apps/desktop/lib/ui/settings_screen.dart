@@ -1,5 +1,7 @@
 // Settings and the advanced pane. Anything that needs the hub restarted says so
 // on the row that needs it, rather than in a toast after the fact.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 

@@ -1,6 +1,8 @@
 // State coverage for the phone. Every stage in preview_data is painted in both
 // themes, the keys the app already tests for still exist, and a tap walks the
 // pairing chain. This is the test that says "no state was forgotten".
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:bmp_mobile/main_preview.dart' show BmpPhonePreview;
 import 'package:bmp_mobile/ui/phone_app.dart';
 import 'package:bmp_mobile/ui/preview_data.dart';

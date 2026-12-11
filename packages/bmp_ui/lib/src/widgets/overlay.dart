@@ -1,6 +1,8 @@
 // Things on top of a screen: a question that stops you (dialog), a panel that
 // slides in (sheet), a short note that leaves by itself (toast), and a strip that
 // stays until the problem does (banner).
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../design/palette.dart';

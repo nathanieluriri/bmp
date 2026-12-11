@@ -1,5 +1,7 @@
 // Two pages, not one. The everyday page is three toggles and a quality picker;
 // the advanced page is where the numbers that can break a session live.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 

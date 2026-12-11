@@ -2,6 +2,8 @@
 // Run it with `flutter run -t lib/main_preview.dart`. `--dart-define=STAGE=9`
 // opens on one state and `--dart-define=SHOT=1` hides the switcher, which is how
 // a screenshot of a single screen gets taken without a cursor in the picture.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 

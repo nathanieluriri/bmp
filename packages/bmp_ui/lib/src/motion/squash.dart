@@ -1,6 +1,8 @@
 // The press. Every interactive plate in the design runs through here, so a
 // button, a toggle and a row all squash with the same spring and stop with the
 // same settle.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:async';
 
 import 'package:flutter/material.dart';

@@ -1,6 +1,8 @@
 // Renders the gallery and the preview screens to PNG. Normally skipped: it only
 // runs when BMP_SHOT_DIR points at a folder to write into, which is how CI
 // refreshes docs/screenshots and how a stale picture gets noticed.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:io';
 import 'dart:ui' as ui;
 

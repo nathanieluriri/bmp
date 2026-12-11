@@ -1,6 +1,8 @@
 // The phone's shell: a theme, one bar, and which body is up. main.dart is not
 // touched by this package, so the preview drives this widget directly and the
 // real app can do the same when it is ready to swap its page out.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 

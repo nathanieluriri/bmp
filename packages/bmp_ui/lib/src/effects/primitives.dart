@@ -5,6 +5,8 @@
 // Rules from docs/DESIGN.md that bind every function here: nothing loops on its
 // own, nothing carries information that the text beside it does not already say,
 // and every one of them is skipped outright when reduced motion is on.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';

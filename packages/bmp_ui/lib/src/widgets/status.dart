@@ -1,6 +1,8 @@
 // Reading things: how good the link is, how loud the audio is, where a wizard is,
 // what a pairing code says. Every one of them carries a word and a shape as well
 // as a colour, because colour alone is not allowed to be the only signal.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';

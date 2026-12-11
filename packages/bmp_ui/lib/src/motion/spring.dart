@@ -4,6 +4,8 @@
 // `-k * (x - to) - d * v`, advanced in fixed sub-steps so the trajectory a
 // control follows does not depend on how fast frames happen to arrive. That
 // determinism is what makes a screenshot reproducible.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';

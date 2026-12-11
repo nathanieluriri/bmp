@@ -5,6 +5,8 @@
 // borrows the idea and builds a geometric alphabet out of lines and arcs. That
 // keeps the ported code small, keeps the goldens independent of whether a runner
 // has a CJK font, and gives the words a shape that matches the plate language.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';

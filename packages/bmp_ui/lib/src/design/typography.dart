@@ -6,6 +6,8 @@
 // registered from the files by `loadBmpFonts` rather than only by the merged font
 // manifest, because the path a dependency package's font lands on differs between
 // an app build and this package's own tests.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import 'palette.dart';

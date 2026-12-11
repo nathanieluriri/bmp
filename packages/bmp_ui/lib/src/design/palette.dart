@@ -3,6 +3,8 @@
 // Nothing in the package may use a `ColorScheme` field as a design decision.
 // Widgets read `BmpPalette.of(context)` and get one of these names, so a colour
 // change is one edit here rather than a hunt through the widget tree.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 
 /// One resolved colour set for one brightness.

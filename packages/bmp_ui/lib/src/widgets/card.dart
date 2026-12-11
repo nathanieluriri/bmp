@@ -1,5 +1,7 @@
 // Putting things on a plate: the card, the row that names a device, the section
 // label, and the small stat pairs the hub screen is made of.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../design/palette.dart';

@@ -2,6 +2,8 @@
 //
 // Runs only when BMP_SHOT_DIR names a folder, which is how CI refreshes
 // docs/screenshots. Without it every test here skips.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:io';
 import 'dart:ui' as ui;
 

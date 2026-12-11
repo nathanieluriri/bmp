@@ -2,6 +2,8 @@
 //
 // A button never animates by itself. It squashes when a finger or a click lands
 // on it, it shows a ring when the keyboard is on it, and otherwise it sits still.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../design/palette.dart';

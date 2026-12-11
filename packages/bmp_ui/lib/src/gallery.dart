@@ -2,6 +2,8 @@
 // ambient theme. It is the reference image the CI goldens are taken of, and the
 // left hand of the preview app. Nothing here is a screen; screens live in
 // apps/*/lib/ui.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import 'design/palette.dart';

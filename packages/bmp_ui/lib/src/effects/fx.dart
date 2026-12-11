@@ -4,6 +4,8 @@
 // Nothing here repeats on its own. A mark exists because something happened, runs
 // once, and is gone. With reduced motion on, the layer draws nothing at all and
 // the state change it was punctuating still happens in the same frame.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../design/palette.dart';

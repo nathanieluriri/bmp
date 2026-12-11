@@ -1,5 +1,7 @@
 // The bits every PC screen repeats: the capped column, the state pill, the lead
 // with one sentence under it, and the numbers block.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 

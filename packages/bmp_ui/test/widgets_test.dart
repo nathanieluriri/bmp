@@ -1,6 +1,8 @@
 // Widget contract tests: the gallery renders in both themes, nothing recurses,
 // every control is big enough and speaks to a screen reader, and the overlays
 // open and clean themselves up.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';

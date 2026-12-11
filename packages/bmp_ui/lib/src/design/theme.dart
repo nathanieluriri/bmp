@@ -4,6 +4,7 @@
 // The widgets in this package never read `colorScheme`: they read `BmpPalette`.
 // A scheme is still filled in because framework widgets do read it, and leaving
 // it default would put Material purple on a BMP screen.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
 // ignore_for_file: deprecated_member_use
 import 'dart:ui' as ui;
 

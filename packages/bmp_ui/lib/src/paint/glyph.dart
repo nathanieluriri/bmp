@@ -4,6 +4,8 @@
 //
 // Shapes are authored on a 24 unit grid and scaled into the box, so a glyph keeps
 // its proportions at 16 dp on a chip and 40 dp on a device tile.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';

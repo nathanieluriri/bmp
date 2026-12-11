@@ -1,3 +1,5 @@
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:ui' as ui;
 
 import 'package:bmp_ui/bmp_ui.dart';

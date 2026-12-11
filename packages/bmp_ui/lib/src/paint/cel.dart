@@ -4,6 +4,8 @@
 //
 // Deliberate limits, restated from docs/DESIGN.md: no gradients, no blurs, no
 // elevation. Depth is a solid shape behind a solid shape.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../design/palette.dart';
