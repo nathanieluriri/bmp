@@ -97,7 +97,11 @@ class _HubViewState extends State<HubView> {
   void initState() {
     super.initState();
     hub.addListener(_onHubChanged);
-    _logPath = hub.openLog();
+    // With no native library there is no writer to start, and asking the bridge for
+    // one would throw on the way to the screen that says the library is missing.
+    if (widget.startupError == null) {
+      _logPath = hub.openLog();
+    }
     _settings = BmpPcSettings(
       lowLatency: hub.lowLatency,
       requirePairing: hub.requirePairing,

@@ -140,7 +140,11 @@ class _SourceViewState extends State<SourceView> {
     super.initState();
     widget.source.addListener(_onSourceChanged);
     final source = widget.source;
-    _logPath = source.openLog();
+    // No native library means no writer to start, and asking for one would throw on
+    // the way to the screen that says the library is missing.
+    if (widget.startupError == null) {
+      _logPath = source.openLog();
+    }
     _settings = BmpPhoneSettings(
       identity: source.deviceName,
       codec: source.preferOpus ? (source.bitrate >= 128000 ? 2 : 1) : 0,
