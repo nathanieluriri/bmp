@@ -13,8 +13,9 @@
 //! bytes so a corrupted sequence number is detected *before* an expensive AEAD
 //! attempt, and so late/duplicate detection stays trustworthy.
 
-use crate::constants::{MAGIC, PROTOCOL_VERSION};
+use crate::constants::{MAGIC, PROTOCOL_VERSION, SOURCE_STALE_MS};
 use crate::error::{BmpError, BmpResult};
+use crate::health::Health;
 use serde::{Deserialize, Serialize};
 
 pub const HEADER_LEN: usize = 34;
@@ -31,6 +32,7 @@ pub enum MsgKind {
     Keepalive = 7,
     Goodbye = 8,
     Reject = 9,
+    Status = 10,
 }
 
 impl MsgKind {
@@ -45,6 +47,7 @@ impl MsgKind {
             7 => MsgKind::Keepalive,
             8 => MsgKind::Goodbye,
             9 => MsgKind::Reject,
+            10 => MsgKind::Status,
             _ => return Err(BmpError::Protocol("unknown message kind")),
         })
     }
@@ -370,6 +373,11 @@ pub const CAP_ENCRYPTION: u32 = 1 << 2;
 /// downgraded.
 pub const CAP_SEQ_NAMESPACE: u32 = 1 << 3;
 
+/// This peer reads [`Status`] heartbeats, so the hub's view of the session (approved,
+/// muted, how fresh the audio is) can reach its screen. Advertised rather than assumed:
+/// a peer that cannot read them gets no new traffic at all.
+pub const CAP_STATUS: u32 = 1 << 4;
+
 impl Hello {
     pub fn write(&self, w: &mut Writer) {
         w.u8(PROTOCOL_VERSION)
@@ -479,6 +487,229 @@ impl Stats {
     }
 }
 
+/// How uneven a peer's arrivals looked, in the RFC 3550 sense: the wander in the spacing
+/// between packets, not how long the trip took.
+///
+/// Only the end that is hearing a stream can measure this, and only about that stream. The
+/// sender knows when it spoke and nothing about how its datagrams landed, which is why the
+/// figure travels in a [`Status`] rather than being guessed at the far end.
+///
+/// The estimate compares *spacing against spacing* instead of comparing either clock with the
+/// other. That is the whole reason a link with a constant half-second trip, or a peer whose wall
+/// clock is a day off, reports zero here: neither the sender's time base nor the receiver's is
+/// trusted, only the change in the gap between two consecutive arrivals.
+///
+/// A name worth separating: `bmp-audio-engine`'s `jitter` module is the playout buffer that
+/// absorbs this effect. This is the measurement, not the cure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JitterEstimator {
+    last_spoken: Option<u64>,
+    last_arrived: Option<u64>,
+    /// Microseconds, smoothed over about sixteen arrivals.
+    us: u64,
+    /// Whether at least one pair has been compared. One arrival has no spacing to measure, and
+    /// reporting zero for it would claim an even link on the strength of nothing at all.
+    compared: bool,
+}
+
+/// The estimator's time constant: each arrival pulls the figure one sixteenth of the way toward
+/// itself, so one late packet moves it visibly and a return to rhythm settles it again.
+const JITTER_SMOOTH: i64 = 16;
+
+/// A spacing comparison further apart than this, in microseconds, is not arrival wander. The bar
+/// is the hub's own staleness bar: past it the stream has already stopped being live, and no
+/// network turns a ten millisecond cadence into seconds of wander while it is running.
+const JITTER_SAMPLE_MAX: i64 = (SOURCE_STALE_MS * 1_000) as i64;
+
+impl JitterEstimator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record one arrival: `spoken_us` is the sender's own stamp on the packet, `arrived_us`
+    /// this host's monotonic clock at the moment it opened. The two are never compared with each
+    /// other, so they need no shared epoch and no agreement about the time of day.
+    ///
+    /// The sender's stamp is its wall clock, so a step on that phone spoils one spacing rather
+    /// than the whole figure, and a sample beyond [`SOURCE_STALE_MS`] is dropped as the clock
+    /// event it is instead of being averaged in.
+    pub fn observe(&mut self, spoken_us: u64, arrived_us: u64) {
+        if let (Some(spoken), Some(arrived)) = (self.last_spoken, self.last_arrived) {
+            // Both spacings saturate rather than wrap. A retransmit or a reordered packet can
+            // arrive beside a stamp that has moved the other way, and a wrapped difference is a
+            // nonsense sample of a size that would take seconds of good traffic to smooth out.
+            let d_spoken = spoken_us.saturating_sub(spoken) as i64;
+            let d_arrived = arrived_us.saturating_sub(arrived) as i64;
+            let delta = (d_arrived - d_spoken).abs();
+            if delta <= JITTER_SAMPLE_MAX {
+                let j = self.us as i64;
+                self.us = (j + (delta - j) / JITTER_SMOOTH).max(0) as u64;
+                self.compared = true;
+            }
+        }
+        self.last_spoken = Some(spoken_us);
+        self.last_arrived = Some(arrived_us);
+    }
+
+    /// Microseconds, once two arrivals have been compared. `None` means nobody has measured,
+    /// which a screen has to be able to tell apart from a flat link.
+    pub fn us(&self) -> Option<u64> {
+        if self.compared {
+            Some(self.us)
+        } else {
+            None
+        }
+    }
+}
+
+/// Hub -> source heartbeat: what the PC can actually see, sealed under the session key.
+///
+/// A `Ready` is a promise about the instant it was sent. Everything after it is invisible
+/// to the phone unless the hub says so: that a human pressed Allow, that the user muted
+/// this source, that audio stopped arriving. Without it the phone can only report the age
+/// of the last datagram it happened to receive, which is how a stream the PC stopped
+/// playing comes to show as connected on the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    /// Moves only when a fact the phone must not miss moved, so a heartbeat can be told
+    /// apart from news.
+    pub rev: u32,
+    /// `STATUS_*` bits.
+    pub flags: u16,
+    /// ms since this source's audio last decoded at the hub, or [`AUDIO_AGE_UNMEASURED`] when
+    /// none ever has. Zero audio and ancient audio are different facts, and a screen has to be
+    /// able to tell them apart.
+    pub audio_age_ms: u32,
+    /// Holes the hub counted in this source's sequence numbers, in basis points.
+    pub loss_bp: u16,
+    /// How much audio the hub is holding for playout, in ms.
+    pub depth_ms: u16,
+    /// `ts_us` of the newest audio packet this status answers, copied straight back. Only
+    /// the sender can read anything out of it, because only it owns both clocks: the gap
+    /// to its own clock says how stale the hub's newest piece of our audio was when it
+    /// spoke. That is one-way age plus however long the hub sat before repeating itself,
+    /// so it bounds a round trip rather than being one: a true round trip needs an echo
+    /// sent on arrival instead of on a timer.
+    pub echo_us: u64,
+    /// The hub's grade for this stream, as a [`Health`] wire byte. Both ends share the one
+    /// enum, so a phone never has to invent a second vocabulary for what the PC reported.
+    pub health: u8,
+    /// How uneven this source's arrivals looked at the hub, in ms, or [`JITTER_UNMEASURED`].
+    ///
+    /// Last field on purpose. A heartbeat from a build that predates it simply stops two bytes
+    /// short, and [`Status::read`] takes that as no figure rather than as an error, so a new
+    /// phone still believes an old PC about everything the old PC knows.
+    pub jitter_ms: u16,
+}
+
+impl Default for Status {
+    /// A status nobody filled in claims nothing, and that includes a link with no jitter.
+    /// Deriving this would put a zero in the one field where zero is an answer.
+    fn default() -> Self {
+        Status {
+            rev: 0,
+            flags: 0,
+            audio_age_ms: 0,
+            loss_bp: 0,
+            depth_ms: 0,
+            echo_us: 0,
+            health: Health::Offline.to_wire(),
+            jitter_ms: JITTER_UNMEASURED,
+        }
+    }
+}
+
+/// Bits in [`Status::flags`].
+pub const STATUS_PENDING: u16 = 1 << 0;
+pub const STATUS_APPROVED: u16 = 1 << 1;
+pub const STATUS_MUTED: u16 = 1 << 2;
+pub const STATUS_PAUSED: u16 = 1 << 3;
+pub const STATUS_AUDIO_RECENT: u16 = 1 << 4;
+
+/// The value of [`Status::audio_age_ms`] when the hub has never decoded audio from this source.
+/// It is the largest age the field can hold rather than zero, because zero is an answer: a phone
+/// whose audio is playing right now and a phone the PC has never heard must not look the same on
+/// a screen. Paired with [`JITTER_UNMEASURED`], which is the same trick in a smaller field.
+pub const AUDIO_AGE_UNMEASURED: u32 = u32::MAX;
+
+/// The value of [`Status::jitter_ms`] when the hub has not measured this stream's arrivals.
+/// Zero is a measurement that came out even, and a phone that cannot tell the two apart
+/// reports a perfect link on the strength of nobody having looked.
+pub const JITTER_UNMEASURED: u16 = u16::MAX;
+
+impl Status {
+    pub fn write(&self, w: &mut Writer) {
+        w.u32(self.rev)
+            .u16(self.flags)
+            .u32(self.audio_age_ms)
+            .u16(self.loss_bp)
+            .u16(self.depth_ms)
+            .u64(self.echo_us)
+            .u8(self.health)
+            .u16(self.jitter_ms);
+    }
+
+    pub fn read(r: &mut Reader) -> BmpResult<Self> {
+        Ok(Status {
+            rev: r.u32()?,
+            flags: r.u16()?,
+            audio_age_ms: r.u32()?,
+            loss_bp: r.u16()?,
+            depth_ms: r.u16()?,
+            echo_us: r.u64()?,
+            health: r.u8()?,
+            // Tolerant, and only this last field is. Everything above has already been read
+            // successfully, so the one way this can be missing is a heartbeat from a hub that
+            // predates the measurement. Turning that into an error would discard the whole
+            // status with it: the flags, the revision, and the heartbeat the phone's silence
+            // ladder counts, all because the PC was honest about not having measured.
+            jitter_ms: r.u16().unwrap_or(JITTER_UNMEASURED),
+        })
+    }
+
+    pub fn pending(&self) -> bool {
+        self.flags & STATUS_PENDING != 0
+    }
+    pub fn approved(&self) -> bool {
+        self.flags & STATUS_APPROVED != 0
+    }
+    pub fn muted(&self) -> bool {
+        self.flags & STATUS_MUTED != 0
+    }
+    pub fn paused(&self) -> bool {
+        self.flags & STATUS_PAUSED != 0
+    }
+    pub fn audio_recent(&self) -> bool {
+        self.flags & STATUS_AUDIO_RECENT != 0
+    }
+
+    /// The reported grade, if the byte means one. A byte from a build that meant something
+    /// else is not a grade, and guessing would put a word on a screen that nobody measured.
+    pub fn grade(&self) -> Option<Health> {
+        Health::from_wire(self.health)
+    }
+
+    /// The reported arrival unevenness in ms, if this heartbeat carried one.
+    pub fn jitter(&self) -> Option<u16> {
+        if self.jitter_ms == JITTER_UNMEASURED {
+            None
+        } else {
+            Some(self.jitter_ms)
+        }
+    }
+
+    /// How stale this source's newest audio was when the hub spoke, or nothing if the hub had
+    /// never decoded any. Read through this rather than off the field: `u32::MAX` is the wire's
+    /// way of saying "no reading", and a screen that prints it shows 4294967295 ms.
+    pub fn audio_age(&self) -> Option<u32> {
+        if self.audio_age_ms == AUDIO_AGE_UNMEASURED {
+            None
+        } else {
+            Some(self.audio_age_ms)
+        }
+    }
+}
+
 /// Reason codes carried by `Reject`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -504,6 +735,60 @@ impl RejectReason {
             RejectReason::UpdateRequired => {
                 "update both apps: this build namespaces sequence numbers and the peer does not"
             }
+        }
+    }
+}
+
+/// Why a session ended, carried as the one-byte body of a sealed `Goodbye`.
+///
+/// `Reject` is plaintext, so a phone cannot tell a real refusal from anything else
+/// on the LAN shouting at it. A `Goodbye` sealed under the session key can carry the
+/// reason honestly, which is what lets the sender show "the PC disconnected this
+/// device" instead of guessing from silence.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EndReason {
+    /// No reason byte: an older peer, or a goodbye that predates this field.
+    #[default]
+    Unknown = 0,
+    /// The user pressed Deny.
+    Denied = 1,
+    /// The user disconnected or forgot this device.
+    Kicked = 2,
+    /// The source went quiet for longer than the hub's drop timer.
+    Timeout = 3,
+    /// A pairing nobody approved outlived the hub's pending lifetime.
+    Expired = 4,
+    /// The hub closed.
+    HubStopping = 5,
+    /// The same device reconnected and took its slot again.
+    Replaced = 6,
+}
+
+impl EndReason {
+    /// Never fails: an unrecognised byte is `Unknown`, because a reason the peer
+    /// invented must not be read as a reason this build understands.
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => EndReason::Denied,
+            2 => EndReason::Kicked,
+            3 => EndReason::Timeout,
+            4 => EndReason::Expired,
+            5 => EndReason::HubStopping,
+            6 => EndReason::Replaced,
+            _ => EndReason::Unknown,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EndReason::Unknown => "the PC ended this session",
+            EndReason::Denied => "the PC refused this pairing",
+            EndReason::Kicked => "the PC disconnected this device",
+            EndReason::Timeout => "the PC stopped hearing this phone",
+            EndReason::Expired => "nobody pressed Allow, so the pairing expired",
+            EndReason::HubStopping => "the PC closed BMP",
+            EndReason::Replaced => "this device reconnected from somewhere else",
         }
     }
 }
@@ -695,6 +980,70 @@ mod tests {
         assert_eq!(r.u16().unwrap(), 2);
         assert_eq!(r.remaining(), 0);
         assert!(r.u32().is_err());
+    }
+
+    #[test]
+    fn end_reason_bytes_are_the_wire_contract() {
+        // The byte is the whole body of a sealed Goodbye, so these values are the
+        // protocol. Changing one silently relabels what an older phone reports.
+        assert_eq!(EndReason::Unknown as u8, 0);
+        assert_eq!(EndReason::Denied as u8, 1);
+        assert_eq!(EndReason::Kicked as u8, 2);
+        assert_eq!(EndReason::Timeout as u8, 3);
+        assert_eq!(EndReason::Expired as u8, 4);
+        assert_eq!(EndReason::HubStopping as u8, 5);
+        assert_eq!(EndReason::Replaced as u8, 6);
+        for reason in [
+            EndReason::Denied,
+            EndReason::Kicked,
+            EndReason::Timeout,
+            EndReason::Expired,
+            EndReason::HubStopping,
+            EndReason::Replaced,
+        ] {
+            assert_eq!(EndReason::from_u8(reason as u8), reason);
+        }
+        // A reason a future build invented must not be read as one we understand.
+        assert_eq!(EndReason::from_u8(7), EndReason::Unknown);
+        assert_eq!(EndReason::from_u8(255), EndReason::Unknown);
+        assert_eq!(EndReason::default(), EndReason::Unknown);
+        assert!(!EndReason::Kicked.as_str().is_empty());
+    }
+
+    #[test]
+    fn status_is_a_fixed_size_round_trip() {
+        // Field order and total size are the wire contract: a hub and a phone built
+        // from different commits read each other's heartbeats or they do not, and that
+        // has to be decided here rather than on a stage.
+        let s = Status {
+            rev: 7,
+            flags: STATUS_APPROVED | STATUS_MUTED,
+            audio_age_ms: 250,
+            loss_bp: 120,
+            depth_ms: 40,
+            echo_us: 4_000_000,
+            health: Health::Good.to_wire(),
+            jitter_ms: 12,
+        };
+        let mut w = Writer::new();
+        s.write(&mut w);
+        let body = w.finish();
+        assert_eq!(body.len(), 4 + 2 + 4 + 2 + 2 + 8 + 1 + 2);
+        assert_eq!(Status::read(&mut Reader::new(&body)).unwrap(), s);
+
+        assert_eq!(MsgKind::Status as u8, 10);
+        assert_eq!(MsgKind::from_u8(10).unwrap(), MsgKind::Status);
+        assert!(
+            MsgKind::Status.is_control(),
+            "a status is state, so it takes numbers from the control namespace"
+        );
+        assert!(s.approved() && s.muted() && !s.paused() && !s.pending());
+
+        // Nothing read is a claim of health: a heartbeat that says no flags must not be
+        // able to leave a phone reporting a stream the hub is not playing.
+        let none = Status::default();
+        assert!(!none.approved() && !none.audio_recent());
+        assert_eq!(none.grade(), Some(Health::Offline));
     }
 
     #[test]

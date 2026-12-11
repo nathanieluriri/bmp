@@ -148,20 +148,66 @@ String peerStatus(PeerDto p) {
 /// Whether the hub screen should show an "Allow" button for this peer.
 bool peerNeedsDecision(PeerDto p) => !p.accepted;
 
-/// What the sender's state string means to a person holding a phone.
+/// What the phone's one state word means to a person holding the phone.
+///
+/// The keys are item 7's vocabulary: `UiState::as_str` in rust/bmp-networking/src/sender.rs,
+/// which is the only set of words a screen may print. The sender's own states (verifying, live,
+/// disconnected, rejected, lost) are its machinery and never reach this map, because each one is
+/// a claim about the transport that the PC has not confirmed.
 String sourceStateHint(String state) => switch (state) {
       'idle' => 'Not connected.',
       'connecting' => 'Saying hello to the PC…',
-      'verifying' => 'Compare the code on both screens, then continue.',
+      'comparing code' => 'Compare the code on both screens, then continue.',
       'waiting for approval' => 'Waiting for someone to press Allow on the PC.',
-      'live' => 'Streaming.',
-      'lost' => 'The PC stopped answering.',
-      'rejected' => 'The PC refused this pairing.',
+      'connected' => 'Paired. The PC has not said it can hear you yet.',
+      'streaming' => 'Streaming.',
+      'reconnecting' => 'The PC went quiet. This phone is asking again.',
+      'refused' => 'The PC refused this pairing.',
+      'ended' => 'The PC ended this pairing.',
       _ => state,
     };
 
-/// True when a source is sending audio the hub can play.
-bool isLive(String state) => state == 'live';
+/// True only while the PC reports it is hearing this phone. Not a transport flag: a paired
+/// phone that has captured nothing is 'connected', and must not be drawn as streaming.
+bool isLive(String state) => state == 'streaming';
+
+/// Item 9's four words, spelled as `Health::as_str` in
+/// rust/bmp-common/src/health.rs spells them. They are the only grades a screen
+/// may print, and both rows carry one: `PeerDto.health` is the hub's own reading
+/// of an uplink, `SourceStateDto.health` the phone's reading of the same link,
+/// capped by whatever the hub sealed about it.
+const List<String> healthWords = ['offline', 'weak', 'good', 'great'];
+
+/// What a link grade says to a person looking at the row.
+///
+/// Each sentence is the screen-facing form of one `Health` variant doc in
+/// rust/bmp-common/src/health.rs, so a word on a row can be read back against
+/// the bar that produced it. An empty grade says nothing, which is the correct
+/// answer for a hub row whose first heartbeat has not gone out; any other word
+/// is one this build does not know and is passed through, as `sourceStateHint`
+/// does, so the mismatch is visible instead of smoothed into a reassuring
+/// sentence.
+String healthHint(String health) => switch (health) {
+      'offline' => 'No link to the PC.',
+      'weak' => 'Something is arriving, too patchily to trust.',
+      'good' => 'Arriving, with room to spare.',
+      'great' => 'Arriving as fresh as this link can make it.',
+      _ => health,
+    };
+
+/// Item 9's figures are nullable, and `null` is not zero: it means the PC has
+/// not looked, which is a different sentence from a link that measured clean.
+/// This is the one wording for that absence.
+const String noFigure = 'no reading';
+
+/// Loss as a percentage. The wire carries basis points (100 bp = 1%) because the
+/// hub counts them in a u16, so the division happens here rather than at either
+/// end of the link.
+String formatLoss(int? bp) =>
+    bp == null ? noFigure : '${(bp / 100).toStringAsFixed(1)}% lost';
+
+/// One of item 9's ms figures, or the words that say it was never measured.
+String formatFigure(int? ms) => ms == null ? noFigure : formatMs(ms);
 
 /// A short, stable label for a device dropdown entry.
 String deviceLabel(DeviceDto d) => d.usable

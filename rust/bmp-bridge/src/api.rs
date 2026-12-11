@@ -20,7 +20,6 @@
 //! which is why they must never block: [`push_pcm`] only appends to a bounded
 //! queue, and status calls only read snapshots that background tasks publish.
 
-use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -36,9 +35,9 @@ use bmp_common::{
     VERSION,
 };
 use bmp_networking::{
-    build_announce, build_goodbye, build_query, hubs_from_message, parse, CAPABILITIES,
-    DiscoveredHub, EngineSink, Hub, HubConfig, HubPeer, HubStats, Sender, SenderConfig,
-    SenderState, SourceSink, UdpLink, MDNS_GROUP_V4, MDNS_PORT,
+    build_announce, build_goodbye, build_query, hubs_from_message, parse, spawn_source,
+    CAPABILITIES, DiscoveredHub, EngineSink, Hub, HubConfig, HubPeer, HubStats, SenderConfig,
+    SenderState, SourceHandle, SourceSink, SourceView, UdpLink, MDNS_GROUP_V4, MDNS_PORT,
 };
 use flutter_rust_bridge::frb;
 
@@ -128,6 +127,24 @@ pub struct PeerDto {
     pub underruns: u64,
     pub mean_latency_ms: f64,
     pub max_latency_ms: f64,
+    /// Item 9's grade word for this uplink, spelled as `Health::as_str` spells it: offline | weak
+    /// | good | great. It is this hub's own reading of the stream it is receiving, which is the
+    /// same number it seals into the heartbeat the phone shows, so the two screens grade one link
+    /// and can disagree loudly rather than quietly.
+    ///
+    /// Empty until a heartbeat has actually been sealed for this peer. A tracker that has never
+    /// been read starts at "weak", and printing that would be a measurement nobody took.
+    pub health: String,
+    /// Holes this hub counted in this peer's sequence numbers, in basis points (100 bp = 1%), from
+    /// that same heartbeat. `None` means no heartbeat yet, not a clean link.
+    pub loss_bp: Option<u32>,
+    /// ms since this peer's audio last decoded here, as this hub measured it. `None` covers both
+    /// "no heartbeat yet" and "this hub has never decoded anything from this phone", which a screen
+    /// shows the same way: nothing to report.
+    pub audio_age_ms: Option<u32>,
+    /// How uneven this peer's arrivals have been here, in ms. `None` means not measured, which is
+    /// a different sentence from 0 ms.
+    pub jitter_ms: Option<u32>,
 }
 
 /// A pairing that is waiting for the user.
@@ -263,10 +280,14 @@ impl Default for SourceStartDto {
 #[derive(Debug, Clone, Default)]
 pub struct SourceStateDto {
     pub running: bool,
-    /// idle | connecting | verifyingSas | awaitingHub | live | lost | rejected:*
+    /// One of item 7's screen words: idle | connecting | comparing code | waiting for approval |
+    /// connected | streaming | reconnecting | refused | ended. It is the owner task's `UiState`,
+    /// not the sender's state, so a screen cannot print a claim the PC has not confirmed.
+    /// `searching` is not here: that is discovery, and this row already has a hub.
     pub state: String,
     pub hub: String,
     pub fingerprint: String,
+    /// The 6 digit code, present only while there is something to compare it against.
     pub sas: String,
     pub codec: String,
     pub stream_id: u32,
@@ -280,6 +301,24 @@ pub struct SourceStateDto {
     /// Samples thrown away because the queue was full — the stutter counter.
     pub dropped_frames: u64,
     pub error: String,
+    /// Item 9's grade word: offline | weak | good | great, spelled as `Health::as_str` spells it.
+    /// This phone's own reading, capped by whatever the PC sealed about the same stream, and
+    /// `offline` exactly when `state` says there is no session to grade. The two fields are
+    /// derived from one another on the Rust side, so a screen cannot print "ended" beside "great".
+    pub health: String,
+    /// The PC's four figures, from its newest sealed heartbeat, or none of them.
+    ///
+    /// They are nullable because absence is a fact a screen has to say: `loss_bp: Some(0)` is a hub
+    /// that counted nothing missing, and `None` is a hub that has not looked or a session that is
+    /// over. Printing "0% lost" for the second one is how a dead link gets reported as a good one.
+    /// Loss is in basis points (100 bp = 1%).
+    pub loss_bp: Option<u32>,
+    /// ms of this phone's audio the PC is holding for playout.
+    pub depth_ms: Option<u32>,
+    /// ms since the PC last decoded this phone's audio, measured by the PC.
+    pub audio_age_ms: Option<u32>,
+    /// How uneven this phone's arrivals looked at the PC, in ms.
+    pub hub_jitter_ms: Option<u32>,
 }
 
 /// A hub found by mDNS browsing.
@@ -478,6 +517,18 @@ fn peer_dto(p: &HubPeer, snap: Option<&SourceSnapshot>) -> PeerDto {
             .map(|s| s.latency.mean_ms as f64)
             .unwrap_or(0.0),
         max_latency_ms: snap.map(|s| s.latency.max_ms as f64).unwrap_or(0.0),
+        // Item 9: this hub's own account of the uplink, read out of the heartbeat it sealed for
+        // this peer rather than measured a second time, so the two screens are two views of one
+        // measurement and can disagree loudly instead of quietly. Empty and `None` mean nothing
+        // has been sealed yet, which is a different sentence from a clean link.
+        health: p
+            .sealed_status
+            .and_then(|s| s.grade())
+            .map(|h| h.as_str().to_string())
+            .unwrap_or_default(),
+        loss_bp: p.sealed_status.map(|s| s.loss_bp as u32),
+        audio_age_ms: p.sealed_status.and_then(|s| s.audio_age()),
+        jitter_ms: p.sealed_status.and_then(|s| s.jitter()).map(u32::from),
     }
 }
 
@@ -1031,19 +1082,17 @@ fn found_dto(h: &DiscoveredHub) -> FoundHubDto {
 
 // ------------------------------------------------------------ source side ---
 
-/// The Android half: capture arrives as PCM, this encodes and sends it.
+/// The Android half: capture arrives as PCM, and one task owns everything it becomes.
+///
+/// This slot holds no `Sender`. Every function below is called either from a Dart poll or from
+/// an OS capture callback, and neither is allowed to end up waiting on a session that a human
+/// is holding open while they read a 6 digit code off another screen (Phase B item 1). The
+/// handle publishes what its task last saw; a copy of that is all this file ever reads, which
+/// is also why there is no cached snapshot here any more: the task publishes on its own tick,
+/// so a poll can report the age of what it shows instead of guessing.
 struct SourceRuntime {
-    sender: Arc<tokio::sync::Mutex<Sender>>,
-    queue: Arc<Mutex<VecDeque<f32>>>,
-    stop: Arc<AtomicBool>,
-    dropped_frames: Arc<AtomicU64>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    handle: SourceHandle,
     hub: String,
-    error: String,
-    /// Last snapshot that was read while the sender lock was free. `source_state`
-    /// serves this when a poll races `drive` holding the lock, so the SAS code and
-    /// state never blank out mid-handshake.
-    snap: Arc<Mutex<Option<SourceStateDto>>>,
 }
 
 fn source_slot() -> &'static Mutex<Option<SourceRuntime>> {
@@ -1051,16 +1100,14 @@ fn source_slot() -> &'static Mutex<Option<SourceRuntime>> {
     SRC.get_or_init(|| Mutex::new(None))
 }
 
-/// Queue ceiling. At 48 kHz stereo, 200 ms costs 19 200 floats; anything past
-/// ~4 s is a stalled network and the oldest audio is the wrong thing to keep.
-const QUEUE_SAMPLES: usize = STANDARD_SAMPLE_RATE as usize * 4 * STANDARD_CHANNELS as usize;
-const BLOCK_FRAMES: usize = bmp_common::FRAMES_PER_PACKET as usize;
-
-/// Pair with a hub and start the sender task.
+/// How long `start_source` stays in order to hand back something a screen can show.
 ///
-/// Pairing is deliberately *not* awaited to completion here beyond
-/// `approval_timeout_ms`: a hub with pairing on waits for a human. The state
-/// string tells the UI whether to show the SAS code and wait.
+/// Pairing is not awaited to completion: a hub with pairing on waits for a person, and the
+/// caller wants the code, not the verdict. The owner task publishes as soon as the handshake
+/// derives keys, so this bound only has to cover a round trip to a hub that is there.
+const HANDSHAKE_WAIT: Duration = Duration::from_millis(900);
+
+/// Pair with a hub and start the task that owns the session.
 pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String> {
     if source_slot()
         .lock()
@@ -1086,264 +1133,138 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
     sc.prefer_opus = cfg.prefer_opus;
     sc.bitrate = cfg.bitrate.max(6_000);
     sc.approval_timeout = Duration::from_millis(cfg.approval_timeout_ms.max(200));
-    let mut sender = Sender::new(link, sc);
-
-    // No key file on this side: the label is expected to be the phone's own stored
-    // random secret (see `identity_for`), which the hub memorises as its device key.
-    let id = identity_for(&cfg.identity, None);
-    let state = sender
-        .connect(&id, id.device_id(), None)
-        .await
-        .map_err(err)?;
+    // No key file on this side: the label is expected to be the phone's own stored random
+    // secret (see `identity_for`), which the hub memorises as its device key. The identity goes
+    // to the task and nowhere else, because only the task that made the first handshake is
+    // allowed to make the next one.
+    let id = Arc::new(identity_for(&cfg.identity, None));
+    let device_id = id.device_id();
     let hub_label = format!("{}:{}", cfg.hub, port);
-    let sender = Arc::new(tokio::sync::Mutex::new(sender));
-    let snap: Arc<Mutex<Option<SourceStateDto>>> = Arc::new(Mutex::new(None));
+    let handle = spawn_source(link, sc, id, device_id, None);
 
-    // Publish the numbers pairing produced before the send task starts, so the
-    // first UI poll already shows the SAS code the user has to compare.
-    let mut dto = {
-        let s = sender.lock().await;
-        state_dto(&s, &SourceRuntime {
-            sender: Arc::clone(&sender),
-            queue: Arc::new(Mutex::new(VecDeque::new())),
-            stop: Arc::new(AtomicBool::new(false)),
-            dropped_frames: Arc::new(AtomicU64::new(0)),
-            task: None,
+    // Register before waiting, so the row exists the moment the user tapped Pair and a stop
+    // during the handshake has something to stop. The slot is re-checked with the lock held:
+    // two starts that both passed the check above must not leave one session with no owner, and
+    // the loser stops the source it just made rather than overwriting the winner.
+    {
+        let mut slot = source_slot().lock().map_err(|_| "source state poisoned".to_string())?;
+        if slot.is_some() {
+            handle.stop();
+            return Err("already streaming — stop first".into());
+        }
+        *slot = Some(SourceRuntime {
+            handle,
             hub: hub_label.clone(),
-            error: String::new(),
-            snap: Arc::clone(&snap),
-        })
-    };
-    dto.running = true;
-    dto.state = state.as_str().to_string();
-    dto.queue_ms = 0;
-
-    let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
-    let stop = Arc::new(AtomicBool::new(false));
-    let dropped = Arc::new(AtomicU64::new(0));
-    let task = tokio::spawn(drive(
-        Arc::clone(&sender),
-        Arc::clone(&queue),
-        Arc::clone(&stop),
-        Arc::clone(&dropped),
-    ));
-    dto.hub = hub_label.clone();
-    // Seed the cache so the very first poll after connect() already shows the code,
-    // even if it happens to race drive() holding the sender lock.
-    if let Ok(mut c) = snap.lock() {
-        *c = Some(dto.clone());
+        });
     }
-    *source_slot().lock().map_err(|_| "source state poisoned".to_string())? = Some(SourceRuntime {
-        sender,
-        queue,
-        stop,
-        dropped_frames: dropped,
-        task: Some(task),
-        hub: hub_label,
-        error: String::new(),
-        snap,
-    });
-    Ok(dto)
+
+    // Wait only for keys, so the first answer back carries the code the person has to compare.
+    let until = tokio::time::Instant::now() + HANDSHAKE_WAIT;
+    loop {
+        let shown = snapshot_dto().map(|d| !d.sas.is_empty() || !d.error.is_empty());
+        if shown.unwrap_or(true) || tokio::time::Instant::now() >= until {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(snapshot_dto().unwrap_or_default())
 }
 
-/// Pull from the capture queue at the sender's own pace.
+/// Read what the task published, or `None` if this source is gone (stopped by another thread).
 ///
-/// Pacing is anchored to the wall clock, not to a fixed sleep: every tick we hand
-/// the sender *all* the blocks the clock says are already due. Sending one block
-/// per `sleep(tick)` instead makes the cost of each send (encode + seal + UDP +
-/// lock) eat into the next block's budget, so on a phone the loop drifts behind
-/// the capture rate, the queue creeps to its ceiling, and the user hears seconds
-/// of echo plus drop-crackle (acceptance criteria 1/4/5).
-async fn drive(
-    sender: Arc<tokio::sync::Mutex<Sender>>,
-    queue: Arc<Mutex<VecDeque<f32>>>,
-    stop: Arc<AtomicBool>,
-    dropped: Arc<AtomicU64>,
-) {
-    let need = BLOCK_FRAMES * STANDARD_CHANNELS as usize;
-    let block_ms = bmp_common::PACKET_MS as u64;
-    let tick = Duration::from_millis(block_ms);
-    // A live passthrough must favour *now* over *complete*: once we are live, never
-    // hand the network more than a bounded amount of buffered audio, so a stall
-    // cannot leave seconds of stale sound queued behind the fresh stuff. The exact
-    // ceiling follows the hub's own playout target (see the loop), tightened when
-    // the hub pulled for low latency.
-    let clock = tokio::time::Instant::now();
-    let mut sent_blocks: u64 = 0;
-    let mut last_ping = std::time::Instant::now();
-    while !stop.load(Ordering::Relaxed) {
-        // How many blocks should already be on the wire if we were keeping pace.
-        let due = clock.elapsed().as_millis() as u64 / block_ms;
-        while sent_blocks < due && !stop.load(Ordering::Relaxed) {
-            let mut s = sender.lock().await;
-            if !s.is_live() {
-                // connect() may have stopped waiting before a human pressed Allow.
-                // Keep reading so a late `Ready` still puts us live instead of leaving
-                // the phone stuck on "waiting for approval" with nothing ever sent.
-                let _ = s.wait_for_ready().await;
-                last_ping = std::time::Instant::now();
-                break;
-            }
-            let block = {
-                let Ok(mut q) = queue.lock() else { break };
-                // Send-ahead follows the hub's playout buffer: ~3x it, floored at
-                // 120 ms so a jittery link still has slack and capped at 250 ms
-                // (the old fixed budget) so a default hub is unchanged. A
-                // low-latency hub (buffer 40 ms) trims stale audio after a stall
-                // roughly twice as fast, pulling the tail-in latency down.
-                let lead_ms = (s.buffer_ms() as u64 * 3).clamp(120, 250);
-                let max_lead_blocks = (lead_ms / block_ms).max(1) as usize;
-                // Shed the stale head so latency stays bounded after a stall.
-                while q.len() / need > max_lead_blocks {
-                    for _ in 0..need {
-                        if q.pop_front().is_some() {
-                            dropped.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                }
-                if q.len() >= need {
-                    (0..need).map(|_| q.pop_front().unwrap_or(0.0)).collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                }
-            };
-            if block.is_empty() {
-                break;
-            }
-            let _ = s.send_pcm(&block).await;
-            sent_blocks += 1;
-            last_ping = std::time::Instant::now();
-        }
-        // Live but capture has not filled a block yet: keep the hub's slot warm so
-        // its drop timer does not release us mid-consent.
-        {
-            let mut s = sender.lock().await;
-            if s.is_live() && last_ping.elapsed() >= Duration::from_secs(1) {
-                let _ = s.keepalive().await;
-                last_ping = std::time::Instant::now();
-            }
-        }
-        tokio::time::sleep(tick).await;
-    }
-    let mut s = sender.lock().await;
-    let _ = s.disconnect().await;
+/// The slot lock is held for a copy only, never across an await, because a Dart poll takes it
+/// too and a held lock is exactly the thing this item is about.
+fn snapshot_dto() -> Option<SourceStateDto> {
+    let guard = source_slot().lock().ok()?;
+    let rt = guard.as_ref()?;
+    Some(state_dto(&rt.handle.snapshot(), &rt.hub))
 }
 
-/// Hand captured PCM to the encoder. Called from the Kotlin capture callback, so
-/// it must not block: it appends and, if the queue is full, drops the *oldest*
-/// audio and counts it (that counter is the UI's stutter warning).
+/// Hand captured PCM to the encoder. Called from the Kotlin capture callback, so it must not
+/// block: the task's queue appends and, once it is full, drops the *oldest* audio and counts it
+/// (that counter is the UI's stutter warning).
 #[frb(sync)]
 pub fn push_pcm(samples: Vec<f32>) -> Result<u32, String> {
     let guard = source_slot().lock().map_err(|_| "source state poisoned".to_string())?;
-    let src = guard.as_ref().ok_or("not streaming")?;
-    let mut q = src.queue.lock().map_err(|_| "queue poisoned".to_string())?;
-    for s in samples {
-        if q.len() >= QUEUE_SAMPLES {
-            q.pop_front();
-            src.dropped_frames.fetch_add(1, Ordering::Relaxed);
-        }
-        q.push_back(s);
-    }
-    Ok((q.len() as u64 * 1000
-        / STANDARD_CHANNELS as u64
-        / STANDARD_SAMPLE_RATE as u64) as u32)
+    let rt = guard.as_ref().ok_or("not streaming")?;
+    Ok(rt.handle.push_pcm(&samples))
 }
 
 #[frb(sync)]
 pub fn source_state() -> SourceStateDto {
-    let Ok(guard) = source_slot().lock() else {
-        return SourceStateDto::default();
-    };
-    let Some(src) = guard.as_ref() else {
-        return SourceStateDto::default();
-    };
-    let queue_ms = src
-        .queue
-        .lock()
-        .map(|q| {
-            q.len() as u64 * 1000 / STANDARD_CHANNELS as u64 / STANDARD_SAMPLE_RATE as u64
-        })
-        .unwrap_or(0);
-    // The sender is behind an async lock; peeking it from a sync call would block,
-    // so a poll that wins the lock refreshes the published snapshot and a poll that
-    // loses it serves the last good one (never a blank row that hides the code).
-    let snap = match src.sender.clone().try_lock() {
-        Ok(s) => {
-            let mut dto = state_dto(&s, src);
-            dto.queue_ms = queue_ms;
-            if let Ok(mut c) = src.snap.lock() {
-                *c = Some(dto.clone());
-            }
-            dto
-        }
-        Err(_) => src
-            .snap
-            .lock()
-            .ok()
-            .and_then(|c| (*c).clone())
-            .map(|mut d| {
-                d.queue_ms = queue_ms;
-                d
-            })
-            .unwrap_or_else(|| SourceStateDto {
-                running: true,
-                hub: src.hub.clone(),
-                queue_ms,
-                dropped_frames: src.dropped_frames.load(Ordering::Relaxed),
-                error: src.error.clone(),
-                ..Default::default()
-            }),
-    };
-    drop(guard);
-    snap
+    snapshot_dto().unwrap_or_default()
 }
 
-fn state_dto(s: &Sender, src: &SourceRuntime) -> SourceStateDto {
-    let st = s.stats();
+/// Flatten what the owner task published into the one row Dart reads.
+fn state_dto(view: &SourceView, hub: &str) -> SourceStateDto {
+    let st = &view.stats;
+    // Item 7: two fields here are about what a person may conclude rather than what the
+    // transport is doing, so both come off `ui` and not off the sender. The word is the UI's
+    // own, and the pairing code travels with it: `UiState::shows_pairing_code` already decided
+    // when a code is worth comparing, and deciding it again here is how the two get out of
+    // step. The view itself keeps carrying the code, because a code is a fact about the session
+    // rather than a claim about it, and `Sender::sas` is what the CLI prints mid-handshake.
+    let code = if view.ui.shows_pairing_code() {
+        view.sas.clone()
+    } else {
+        String::new()
+    };
+    // Item 9's figures come out of one sealed message rather than four counters, and
+    // `hub_heartbeat` is the only way to read it: it already hands back nothing for a row that no
+    // longer claims a session, so the grade and the four numbers cannot disagree with the state
+    // word beside them.
+    let report = view.hub_heartbeat();
     SourceStateDto {
-        running: !matches!(s.state(), SenderState::Idle),
-        state: s.state().as_str().to_string(),
-        hub: src.hub.clone(),
+        running: !matches!(st.state, SenderState::Idle),
+        state: view.ui.as_str().to_string(),
+        hub: hub.to_string(),
         fingerprint: st.hub_fingerprint.clone(),
-        sas: s.sas(),
+        sas: code,
         codec: st.codec.map(|c| c.as_str().to_string()).unwrap_or_default(),
-        stream_id: s.stream_id(),
-        datagram_bytes: s.datagram_bytes() as u32,
+        stream_id: st.stream_id,
+        datagram_bytes: view.datagram_bytes,
         packets: st.packets,
         bytes: st.bytes,
         encode_us: st.encode_us,
         last_seq: st.last_seq,
-        queue_ms: 0,
-        dropped_frames: src.dropped_frames.load(Ordering::Relaxed),
-        error: src.error.clone(),
+        queue_ms: view.queue_ms as u64,
+        dropped_frames: view.dropped_frames,
+        error: view.error.clone(),
+        health: view.health.as_str().to_string(),
+        loss_bp: report.map(|s| s.loss_bp as u32),
+        depth_ms: report.map(|s| s.depth_ms as u32),
+        audio_age_ms: report.and_then(|s| s.audio_age()),
+        hub_jitter_ms: report.and_then(|s| s.jitter()).map(u32::from),
     }
 }
 
-/// Stop streaming and say goodbye so the hub's row clears at once.
+/// Stop streaming and let the task say goodbye, so the hub's row clears on its own.
+///
+/// This does not wait for the task to finish. Its socket reads are all bounded, so the goodbye
+/// is a tick away, and a person who has already been told "stopped" must not have their screen
+/// held up by a network. Dropping the handle is the backstop: it asks for the same stop.
 pub async fn stop_source() -> Result<SourceStateDto, String> {
     let taken = source_slot()
         .lock()
         .map_err(|_| "source state poisoned".to_string())?
         .take();
-    let Some(mut src) = taken else {
+    let Some(rt) = taken else {
         return Err("not streaming".into());
     };
-    src.stop.store(true, Ordering::Relaxed);
-    if let Some(t) = src.task.take() {
-        let _ = tokio::time::timeout(Duration::from_millis(500), t).await;
-    }
-    let mut out = SourceStateDto {
-        running: false,
-        state: "idle".into(),
-        hub: src.hub.clone(),
-        dropped_frames: src.dropped_frames.load(Ordering::Relaxed),
-        error: src.error.clone(),
-        ..Default::default()
-    };
-    if let Ok(s) = src.sender.try_lock() {
-        out.packets = s.stats().packets;
-        out.bytes = s.stats().bytes;
-    }
+    let mut out = state_dto(&rt.handle.snapshot(), &rt.hub);
+    out.running = false;
+    out.state = "idle".into();
+    // Nothing is waiting on this code any more, and a row that says "idle" while carrying a
+    // pairing code promises a wait that is not happening.
+    out.sas.clear();
+    // The same rule for the health column: a stopped phone remembers a session, it does not
+    // describe a live one, and "great" beside four figures from a dead link is item 9's
+    // two-vocabulary bug with numbers instead of words.
+    out.health = "offline".into();
+    out.loss_bp = None;
+    out.depth_ms = None;
+    out.audio_age_ms = None;
+    out.hub_jitter_ms = None;
+    drop(rt);
     Ok(out)
 }
-

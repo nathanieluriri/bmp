@@ -1326,6 +1326,17 @@ impl SseDecode for Vec<crate::api::SourceMeterDto> {
     }
 }
 
+impl SseDecode for Option<u32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<u32>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for crate::api::PeerDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1354,6 +1365,10 @@ impl SseDecode for crate::api::PeerDto {
         let mut var_underruns = <u64>::sse_decode(deserializer);
         let mut var_meanLatencyMs = <f64>::sse_decode(deserializer);
         let mut var_maxLatencyMs = <f64>::sse_decode(deserializer);
+        let mut var_health = <String>::sse_decode(deserializer);
+        let mut var_lossBp = <Option<u32>>::sse_decode(deserializer);
+        let mut var_audioAgeMs = <Option<u32>>::sse_decode(deserializer);
+        let mut var_jitterMs = <Option<u32>>::sse_decode(deserializer);
         return crate::api::PeerDto {
             device_id: var_deviceId,
             name: var_name,
@@ -1380,6 +1395,10 @@ impl SseDecode for crate::api::PeerDto {
             underruns: var_underruns,
             mean_latency_ms: var_meanLatencyMs,
             max_latency_ms: var_maxLatencyMs,
+            health: var_health,
+            loss_bp: var_lossBp,
+            audio_age_ms: var_audioAgeMs,
+            jitter_ms: var_jitterMs,
         };
     }
 }
@@ -1474,6 +1493,11 @@ impl SseDecode for crate::api::SourceStateDto {
         let mut var_queueMs = <u64>::sse_decode(deserializer);
         let mut var_droppedFrames = <u64>::sse_decode(deserializer);
         let mut var_error = <String>::sse_decode(deserializer);
+        let mut var_health = <String>::sse_decode(deserializer);
+        let mut var_lossBp = <Option<u32>>::sse_decode(deserializer);
+        let mut var_depthMs = <Option<u32>>::sse_decode(deserializer);
+        let mut var_audioAgeMs = <Option<u32>>::sse_decode(deserializer);
+        let mut var_hubJitterMs = <Option<u32>>::sse_decode(deserializer);
         return crate::api::SourceStateDto {
             running: var_running,
             state: var_state,
@@ -1490,6 +1514,11 @@ impl SseDecode for crate::api::SourceStateDto {
             queue_ms: var_queueMs,
             dropped_frames: var_droppedFrames,
             error: var_error,
+            health: var_health,
+            loss_bp: var_lossBp,
+            depth_ms: var_depthMs,
+            audio_age_ms: var_audioAgeMs,
+            hub_jitter_ms: var_hubJitterMs,
         };
     }
 }
@@ -1754,6 +1783,10 @@ impl flutter_rust_bridge::IntoDart for crate::api::PeerDto {
             self.underruns.into_into_dart().into_dart(),
             self.mean_latency_ms.into_into_dart().into_dart(),
             self.max_latency_ms.into_into_dart().into_dart(),
+            self.health.into_into_dart().into_dart(),
+            self.loss_bp.into_into_dart().into_dart(),
+            self.audio_age_ms.into_into_dart().into_dart(),
+            self.jitter_ms.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -1849,6 +1882,11 @@ impl flutter_rust_bridge::IntoDart for crate::api::SourceStateDto {
             self.queue_ms.into_into_dart().into_dart(),
             self.dropped_frames.into_into_dart().into_dart(),
             self.error.into_into_dart().into_dart(),
+            self.health.into_into_dart().into_dart(),
+            self.loss_bp.into_into_dart().into_dart(),
+            self.depth_ms.into_into_dart().into_dart(),
+            self.audio_age_ms.into_into_dart().into_dart(),
+            self.hub_jitter_ms.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2071,6 +2109,16 @@ impl SseEncode for Vec<crate::api::SourceMeterDto> {
     }
 }
 
+impl SseEncode for Option<u32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <u32>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for crate::api::PeerDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2099,6 +2147,10 @@ impl SseEncode for crate::api::PeerDto {
         <u64>::sse_encode(self.underruns, serializer);
         <f64>::sse_encode(self.mean_latency_ms, serializer);
         <f64>::sse_encode(self.max_latency_ms, serializer);
+        <String>::sse_encode(self.health, serializer);
+        <Option<u32>>::sse_encode(self.loss_bp, serializer);
+        <Option<u32>>::sse_encode(self.audio_age_ms, serializer);
+        <Option<u32>>::sse_encode(self.jitter_ms, serializer);
     }
 }
 
@@ -2162,6 +2214,11 @@ impl SseEncode for crate::api::SourceStateDto {
         <u64>::sse_encode(self.queue_ms, serializer);
         <u64>::sse_encode(self.dropped_frames, serializer);
         <String>::sse_encode(self.error, serializer);
+        <String>::sse_encode(self.health, serializer);
+        <Option<u32>>::sse_encode(self.loss_bp, serializer);
+        <Option<u32>>::sse_encode(self.depth_ms, serializer);
+        <Option<u32>>::sse_encode(self.audio_age_ms, serializer);
+        <Option<u32>>::sse_encode(self.hub_jitter_ms, serializer);
     }
 }
 

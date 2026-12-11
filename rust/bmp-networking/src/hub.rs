@@ -15,9 +15,12 @@ use crate::pairing::{check_confirm, hub_establish, ready_packet, reject_packet, 
 use crate::transport::{PeerKey, UdpLink};
 use bmp_audio_engine::{AudioEngine, SourceEndpoint};
 use bmp_common::{
-    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, Header, Hello, Identity,
-    MsgKind, PeerRecord, PeerStore, Reader, RejectReason, ReplayGuard, SendSeq, Session, Stats,
-    DEFAULT_PORT, FRAMES_PER_PACKET, SOURCE_STALE_MS, STANDARD_CHANNELS,
+    decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Health,
+    HealthTracker, Header, Hello, Identity, JitterEstimator, LinkSample, MsgKind, PeerRecord,
+    PeerStore, Reader, RejectReason, ReplayGuard, SendSeq, Session, Stats, Status, Writer,
+    AUDIO_AGE_UNMEASURED, CAP_STATUS, DEFAULT_PORT, FRAMES_PER_PACKET, JITTER_UNMEASURED,
+    SOURCE_STALE_MS, STANDARD_CHANNELS, STATUS_APPROVED, STATUS_AUDIO_RECENT, STATUS_MUTED,
+    STATUS_PAUSED, STATUS_PENDING,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -194,6 +197,11 @@ pub struct HubPeer {
     pub last_rx_ms: u64,
     /// Source-reported health, when it sends any.
     pub source_stats: Option<Stats>,
+    /// The last heartbeat this hub sealed for that peer, which is its own account of the same
+    /// link: loss, depth, how stale the audio was and the grade. `None` until one has actually
+    /// gone out, because "no reading" and "nothing wrong" are different things to print.
+    /// Item 9's counterpart to `source_stats`.
+    pub sealed_status: Option<Status>,
 }
 
 /// Aggregate hub state for the status panel.
@@ -237,6 +245,166 @@ struct Slot {
     auth_failures: u64,
     last_seq: Option<u64>,
     stats: Option<Stats>,
+    /// What this peer advertised at `Hello`. A heartbeat is only worth sealing for a
+    /// peer that can read it.
+    caps: u32,
+    /// Carried in each heartbeat, and moved only by a change the phone must not miss.
+    rev: u32,
+    /// The flags `rev` counted for, so a repeat costs nothing and news moves the number.
+    flags_sent: u16,
+    /// Our own graded view of this uplink, with the hysteresis the phone's screen shares.
+    /// A fresh key has no history, so this starts with the slot rather than at a restart.
+    health: HealthTracker,
+    /// The grade `rev` last counted for, because a word a phone must not miss is news
+    /// exactly as much as a flag is.
+    health_sent: Health,
+    /// When audio last decoded here, and the sender timestamp on that packet. The timestamp
+    /// is echoed back so the sender can measure how stale our view of its audio is using
+    /// its own clock, which is the only clock both sides of that number agree on.
+    last_audio: Option<Instant>,
+    last_audio_ts: Option<u64>,
+    /// How uneven this source's arrivals have been, measured here because only this end sees
+    /// them. It starts and ends with the slot: a new session's packets have no spacing relation
+    /// to the old one's, and a figure carried across would be a measurement of nothing.
+    jitter: JitterEstimator,
+    /// When we last spoke, so the repeat interval survives a slot doing anything else.
+    last_status: Option<Instant>,
+    /// The last heartbeat sealed for this peer, kept so the UI can report the same figures the
+    /// phone was told rather than a second measurement of its own. A slot starts with none:
+    /// nothing has been promised yet.
+    sealed: Option<Status>,
+}
+
+/// How often a hub re-states itself to each source.
+///
+/// Half a second is well inside the two seconds after which a phone is allowed to doubt
+/// the link, so a healthy session can never look dead from a missing heartbeat.
+const STATUS_REPEAT: Duration = Duration::from_millis(500);
+
+impl Slot {
+    /// Seal the heartbeat that tells this phone what the PC actually sees.
+    ///
+    /// Every field is the hub's own observation rather than the phone's report, because
+    /// the whole point is that the two can disagree and each screen has to show what its
+    /// own side knows.
+    fn heartbeat(&mut self, ep: Option<&SourceEndpoint>) -> Option<Vec<u8>> {
+        let audio_age_ms = match self.last_audio {
+            // One below the sentinel, for the same reason `jitter_ms` truncates: a real reading,
+            // however old, must not be able to arrive as "this hub never looked".
+            Some(t) => (t.elapsed().as_millis() as u64)
+                .min(u64::from(AUDIO_AGE_UNMEASURED - 1)) as u32,
+            None => AUDIO_AGE_UNMEASURED,
+        };
+        let mut flags = if self.accepted {
+            STATUS_APPROVED
+        } else {
+            STATUS_PENDING
+        };
+        if let Some(ep) = ep {
+            if ep.handle.muted() {
+                flags |= STATUS_MUTED;
+            }
+            if !ep.handle.streaming() {
+                flags |= STATUS_PAUSED;
+            }
+        }
+        // "Recently" has to mean the phone can still be heard, not that its slot still
+        // exists. The slot survives to `drop_after` so a dropout can be ridden out, but a
+        // stream silent past the stale bar is not playing, and a phone that kept saying
+        // otherwise would be describing sound nobody is hearing.
+        if self
+            .last_audio
+            .map(|t| t.elapsed() < Duration::from_millis(SOURCE_STALE_MS))
+            .unwrap_or(false)
+        {
+            flags |= STATUS_AUDIO_RECENT;
+        }
+        // Holes in the sender's own numbering: what its newest sequence number implies
+        // was sent, minus what actually opened here. Measured where the loss happened,
+        // not where it was hoped for. The counters are 1-based on purpose, so the newest
+        // number *is* the count of packets that left the phone; adding one here would
+        // report a loss on every healthy link, including a loopback.
+        let expected = self.last_seq.unwrap_or(0);
+        let loss_bp = if expected > 0 {
+            let lost = expected.saturating_sub(self.audio_packets);
+            ((lost * 10_000) / expected).min(u64::from(u16::MAX)) as u16
+        } else {
+            0
+        };
+        let health = self.health.update(&LinkSample {
+            loss_bp,
+            audio_age_ms,
+            // A round trip is not measurable yet: the echo this hub sends back is one-way
+            // age plus its own repeat interval, so claiming a bar from it would be a
+            // number nobody measured. Phase D makes it real.
+            rtt_ms: None,
+            peer_speaking: self.last_rx.elapsed() < Duration::from_millis(SOURCE_STALE_MS),
+        });
+        if flags != self.flags_sent || health != self.health_sent {
+            self.rev += 1;
+            self.flags_sent = flags;
+            self.health_sent = health;
+        }
+        let st = Status {
+            rev: self.rev,
+            flags,
+            audio_age_ms,
+            loss_bp,
+            depth_ms: ep
+                .map(|e| e.handle.depth_ms().min(u64::from(u16::MAX)) as u16)
+                .unwrap_or(0),
+            echo_us: self.last_audio_ts.unwrap_or(0),
+            health: health.to_wire(),
+            // The buffer that absorbs this is `HubConfig::buffer_ms`; what travels here is the
+            // measurement of what the link did. Truncating to ms keeps the value under the
+            // sentinel, so a real reading can never be mistaken for "this hub never looked".
+            //
+            // Deliberately outside the `rev` test above. This number moves on almost every
+            // heartbeat on an ordinary link, and `rev` is reserved for what the phone must not
+            // miss; making a fresh measurement news would have every heartbeat claim to be news
+            // and undo the reason the revision exists.
+            jitter_ms: self
+                .jitter
+                .us()
+                .map(|us| (us / 1000).min(u64::from(JITTER_UNMEASURED - 1)) as u16)
+                .unwrap_or(JITTER_UNMEASURED),
+        };
+        let mut w = Writer::new();
+        st.write(&mut w);
+        let seq = self.send.next_control();
+        let packet = seal_control(
+            &self.session,
+            MsgKind::Status,
+            self.stream_id,
+            seq,
+            &w.finish(),
+        )
+        .inspect_err(|e| log::warn!("bmp hub: cannot seal a status: {e}"))
+        .ok()?;
+        self.last_status = Some(Instant::now());
+        // Recorded with the packet, not with the numbers above: a heartbeat that could not be
+        // sealed was never sent, and a row that shows it would be a promise the phone never got.
+        self.sealed = Some(st);
+        Some(packet)
+    }
+
+    /// Seal the `Goodbye` that ends this session, carrying why.
+    ///
+    /// Every removal has to say something. A phone that only notices the slot is gone
+    /// has to guess, and the only honest guess available to it is silence, which looks
+    /// exactly like a Wi-Fi dropout. The body is one byte, so it costs nothing.
+    fn farewell(&mut self, reason: EndReason) -> Option<Vec<u8>> {
+        let seq = self.send.next_control();
+        seal_control(
+            &self.session,
+            MsgKind::Goodbye,
+            self.stream_id,
+            seq,
+            &[reason as u8],
+        )
+        .inspect_err(|e| log::warn!("bmp hub: cannot seal a goodbye: {e}"))
+        .ok()
+    }
 }
 
 /// Commands from the UI thread into the receive loop.
@@ -287,6 +455,30 @@ struct Candidate {
     created: Instant,
     guard: ReplayGuard,
     send: SendSeq,
+    /// What the peer advertised, carried forward when it becomes a slot.
+    caps: u32,
+}
+
+impl Candidate {
+    /// Seal the `Goodbye` that ends a handshake nobody completed.
+    ///
+    /// A candidate is not something the user ever agreed to, but it does hold real
+    /// keys, so this is the one thing the phone on the other end can believe. Without
+    /// it, the next answer that phone draws is the hub's plaintext `Reject` for an
+    /// address owning nothing, which says it was never paired. That is a refusal it
+    /// never received: the PC let the handshake run out.
+    fn farewell(&mut self, reason: EndReason) -> Option<Vec<u8>> {
+        let seq = self.send.next_control();
+        seal_control(
+            &self.session,
+            MsgKind::Goodbye,
+            self.stream_id,
+            seq,
+            &[reason as u8],
+        )
+        .inspect_err(|e| log::warn!("bmp hub: cannot seal a candidate goodbye: {e}"))
+        .ok()
+    }
 }
 
 /// Per-source-address `Hello` rate limiting.
@@ -471,6 +663,7 @@ impl Hub {
                 since_secs: s.created.elapsed().as_secs(),
                 last_rx_ms: s.last_rx.elapsed().as_millis() as u64,
                 source_stats: s.stats.clone(),
+                sealed_status: s.sealed,
             })
             .collect()
     }
@@ -549,8 +742,7 @@ impl Hub {
         // zeroises on drop), and `try_send` never awaits.
         if let Ok(mut inner) = self.inner.lock() {
             for s in inner.slots.iter_mut() {
-                let seq = s.send.next_control();
-                if let Ok(p) = seal_control(&s.session, MsgKind::Goodbye, s.stream_id, seq, b"") {
+                if let Some(p) = s.farewell(EndReason::HubStopping) {
                     self.send(p, s.key.addr);
                 }
             }
@@ -723,6 +915,7 @@ impl Hub {
             created: Instant::now(),
             guard: ReplayGuard::for_pc(),
             send: SendSeq::for_hub(),
+            caps: hello.capabilities,
         };
 
         // Store the candidate *before* acking: the source derives its keys from
@@ -880,6 +1073,12 @@ impl Hub {
                             slot.accepted = true;
                             ready_now = true;
                             inner.pending.remove(&dev);
+                        } else if slot.accepted {
+                            // A repeat confirm from a phone we already approved means
+                            // one thing: our `Ready` went missing. Answer it again,
+                            // otherwise the pairing is stranded on both sides.
+                            log::debug!("bmp hub: {dev:?} asked again; resending ready");
+                            ready_now = true;
                         }
                     } else {
                         slot.auth_failures += 1;
@@ -890,12 +1089,26 @@ impl Hub {
                     slot.audio_packets += 1;
                     slot.bytes += payload.len() as u64;
                     let counter = seq_counter(h.seq);
-                    if slot.last_seq.map(|p| counter > p).unwrap_or(true) {
+                    let newest = slot.last_seq.map(|p| counter > p).unwrap_or(true);
+                    if newest {
                         slot.last_seq = Some(counter);
                     }
                     if h.stream != slot.stream_id || !slot.accepted {
                         // Unapproved or mis-routed: no audio reaches the speakers.
                         return;
+                    }
+                    // Freshness and the echoed timestamp come off the newest packet that
+                    // reached the playout path, so a heartbeat cannot report a stream this
+                    // hub is throwing away.
+                    slot.last_audio = Some(Instant::now());
+                    slot.last_audio_ts = Some(h.ts_us);
+                    if newest {
+                        // Counted on this machine's monotonic clock rather than on any wall time,
+                        // so a clock step on either end cannot enter the figure, and only the
+                        // newest packet counts: a resend carries an older stamp beside a later
+                        // arrival, and feeding that would report the resend as a rough link.
+                        let arrived = slot.created.elapsed().as_micros() as u64;
+                        slot.jitter.observe(h.ts_us, arrived);
                     }
                     let n = FRAMES_PER_PACKET * STANDARD_CHANNELS as usize;
                     let mut pcm = vec![0.0f32; n];
@@ -1006,11 +1219,21 @@ impl Hub {
             created: _,
             guard,
             send,
+            caps,
         } = inner.candidates.remove(at);
         let dev = info.device_id;
         let name = info.name.clone();
 
         let existing = inner.slots.iter().position(|s| s.info.device_id == dev);
+        // The session in that slot is about to be dropped without ever being heard from
+        // again, so it has to be told before it is gone. Nothing else it could receive is
+        // believable: the hub's only other answer to traffic from an unowned address is a
+        // plaintext `Reject`, which a live phone must ignore, so a replaced phone that is
+        // not spoken to keeps streaming into a session nobody holds.
+        let replaced = existing.map(|i| {
+            let addr = inner.slots[i].key.addr;
+            (addr, inner.slots[i].farewell(EndReason::Replaced))
+        });
         let (source_id, resumed) = match existing {
             Some(i) => {
                 let id = inner.slots[i].source_id;
@@ -1071,6 +1294,16 @@ impl Hub {
             stats: None,
             guard,
             send,
+            caps,
+            rev: 0,
+            flags_sent: 0,
+            health: HealthTracker::default(),
+            health_sent: Health::Weak,
+            last_audio: None,
+            last_audio_ts: None,
+            jitter: JitterEstimator::new(),
+            last_status: None,
+            sealed: None,
         };
 
         inner.slots.retain(|s| s.info.device_id != dev);
@@ -1093,6 +1326,12 @@ impl Hub {
         // `send_ready_to` locks `self.inner` again, and a std Mutex is not
         // reentrant: the guard must be gone first.
         drop(inner);
+
+        // The winner is already heard from; the loser has to be told by hand, and first,
+        // because it is the one still convinced it is streaming.
+        if let Some((addr, Some(packet))) = replaced {
+            self.send(packet, addr);
+        }
 
         log::info!(
             "bmp hub: {name} proved key possession (resumed {resumed}, accepted {accepted})"
@@ -1154,9 +1393,17 @@ impl Hub {
                     // A denial is a refused pairing: the UI count must include it.
                     inner.rejected += 1;
                     if let Some(at) = at {
+                        // Both are sent, and for different reasons. The plaintext
+                        // `Reject` is what a phone with no session can read; the
+                        // sealed `Goodbye` is the version a live phone can trust,
+                        // because anyone on the LAN can shout a `Reject`.
+                        let goodbye = inner.slots[at].farewell(EndReason::Denied);
                         let addr = inner.slots[at].key.addr;
                         drop(inner);
                         self.send(reject_packet(RejectReason::NotPaired, 0), addr);
+                        if let Some(p) = goodbye {
+                            self.send(p, addr);
+                        }
                     }
                     at
                 };
@@ -1183,9 +1430,9 @@ impl Hub {
                     })
                 };
                 if let Some(mut slot) = slot {
-                    let seq = slot.send.next_control();
-                    let p = seal_control(&slot.session, MsgKind::Goodbye, slot.stream_id, seq, b"")
-                        .unwrap_or_default();
+                    // Sealed, so the phone can tell a real kick from a stranger on the
+                    // LAN, and can say what happened instead of guessing from silence.
+                    let p = slot.farewell(EndReason::Kicked).unwrap_or_default();
                     self.send(p, slot.key.addr);
                     self.sink.detach(slot.source_id);
                 }
@@ -1194,13 +1441,31 @@ impl Hub {
     }
 
     fn on_tick(&self) {
-        let expired: Vec<(u32, [u8; 8])> = {
+        let (expired, beats, aged_out) = {
             let Ok(mut inner) = self.inner.lock() else {
                 return;
             };
-            let out: Vec<(u32, [u8; 8])> = inner
+            // Speak before judging anyone dead. The phone is entitled to hear that the hub
+            // still plays it before it starts doubting its own link, and a slot about to
+            // be timed out says so with a goodbye underneath the same key.
+            let beats: Vec<(SocketAddr, Vec<u8>)> = inner
                 .slots
-                .iter()
+                .iter_mut()
+                .filter(|s| s.caps & CAP_STATUS != 0)
+                .filter(|s| {
+                    s.last_status
+                        .map(|t| t.elapsed() >= STATUS_REPEAT)
+                        .unwrap_or(true)
+                })
+                .filter_map(|s| {
+                    let ep = self.sink.endpoint(s.source_id);
+                    let addr = s.key.addr;
+                    s.heartbeat(ep.as_deref()).map(|p| (addr, p))
+                })
+                .collect();
+            let mut out: Vec<(u32, [u8; 8], EndReason, Option<Vec<u8>>, PeerKey)> = inner
+                .slots
+                .iter_mut()
                 .filter(|s| {
                     // A source that has never streamed gets the longer startup
                     // grace: it is waiting for a human to finish the capture-consent
@@ -1213,20 +1478,92 @@ impl Hub {
                     };
                     s.last_rx.elapsed() > limit
                 })
-                .map(|s| (s.source_id, s.info.device_id))
+                .map(|s| {
+                    // A slot nobody approved ran out the pending clock; one that was
+                    // streaming went quiet. The phone gets to know which.
+                    let reason = if s.accepted {
+                        EndReason::Timeout
+                    } else {
+                        EndReason::Expired
+                    };
+                    (
+                        s.source_id,
+                        s.info.device_id,
+                        reason,
+                        s.farewell(reason),
+                        s.key,
+                    )
+                })
                 .collect();
+            // The approval row and the session behind it are one pairing, so they have
+            // to end together. A phone waiting for Allow pings every 250 ms, which keeps
+            // `last_rx` fresh, so the silence ladder above is never going to fire here:
+            // the pending clock is the only thing that can end this pairing, and until now
+            // it only threw the row away. That left the phone reporting a pairing the PC
+            // had already forgotten, holding an engine slot nobody would ever approve.
+            let unanswered: Vec<[u8; 8]> = inner
+                .pending
+                .iter()
+                .filter(|(_, p)| p.established_at.elapsed() >= self.cfg.pending_ttl)
+                .map(|(d, _)| *d)
+                .collect();
+            for dev in unanswered {
+                // Already sealed by the ladder above; don't say it twice.
+                if out.iter().any(|(_, seen, ..)| *seen == dev) {
+                    continue;
+                }
+                let Some(s) = inner.slots.iter_mut().find(|s| s.info.device_id == dev) else {
+                    continue;
+                };
+                // Accepting removes the pending row, so an accepted slot here means some
+                // future path forgot to. Expiring a live session on a row-staleness bug
+                // would be worse than the silence being fixed here.
+                if s.accepted {
+                    continue;
+                }
+                out.push((
+                    s.source_id,
+                    dev,
+                    EndReason::Expired,
+                    s.farewell(EndReason::Expired),
+                    s.key,
+                ));
+            }
             inner
                 .pending
                 .retain(|_, p| p.established_at.elapsed() < self.cfg.pending_ttl);
+            // An aged-out handshake has to say so itself, before it is gone. Once the
+            // candidate is dropped, the only thing the phone can draw from the PC is a
+            // plaintext `Reject` saying it was never paired, and an awaiting phone has
+            // no grounds to doubt that, so it ends as refused rather than expired. The
+            // sealed farewell goes out first so it cannot lose the race to that reject.
+            let aged: Vec<(SocketAddr, Vec<u8>)> = inner
+                .candidates
+                .iter_mut()
+                .filter(|c| c.created.elapsed() >= self.cfg.candidate_ttl)
+                .filter_map(|c| {
+                    let addr = c.key.addr;
+                    c.farewell(EndReason::Expired).map(|p| (addr, p))
+                })
+                .collect();
             // A candidate that never proves key possession is dropped, and its
             // `Session` zeroises with it.
             inner
                 .candidates
                 .retain(|c| c.created.elapsed() < self.cfg.candidate_ttl);
-            out
+            (out, beats, aged)
         };
-        for (id, dev) in expired {
-            log::info!("bmp hub: a source timed out; releasing its slot");
+        for (addr, packet) in beats {
+            self.send(packet, addr);
+        }
+        for (addr, packet) in aged_out {
+            self.send(packet, addr);
+        }
+        for (id, dev, reason, goodbye, key) in expired {
+            log::info!("bmp hub: {}; releasing its slot", reason.as_str());
+            if let Some(p) = goodbye {
+                self.send(p, key.addr);
+            }
             if let Ok(mut inner) = self.inner.lock() {
                 inner.slots.retain(|s| s.info.device_id != dev);
                 inner.pending.remove(&dev);

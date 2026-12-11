@@ -54,20 +54,33 @@ void main() {
 
   group('source state', () {
     test('every state the Rust side can report has an explanation', () {
-      // Keep this list in step with SenderState::as_str in bmp-networking.
+      // Keep this list in step with UiState::as_str in bmp-networking. Item 7 gives a screen
+      // exactly one set of words, and this is it.
       const states = [
         'idle',
         'connecting',
-        'verifying',
+        'comparing code',
         'waiting for approval',
-        'live',
-        'rejected',
-        'lost',
+        'connected',
+        'streaming',
+        'reconnecting',
+        'refused',
+        'ended',
       ];
       for (final s in states) {
         expect(sourceStateHint(s), isNot(s), reason: '$s needs a message');
       }
-      expect(isLive('live'), isTrue);
+      // The sender's own states are machinery. If one of these ever reaches Dart the row came
+      // from the transport rather than from the UI enum, so it gets no friendly sentence here.
+      const machinery = ['live', 'verifying', 'rejected', 'disconnected', 'lost'];
+      for (final word in machinery) {
+        expect(sourceStateHint(word), word,
+            reason: '$word belongs to the sender, not to the screen');
+      }
+      // Streaming is the PC's confirmation that it hears this phone, so the quiet word for a
+      // paired-but-silent session must not read as live.
+      expect(isLive('streaming'), isTrue);
+      expect(isLive('connected'), isFalse);
       expect(isLive('waiting for approval'), isFalse);
     });
 
@@ -79,6 +92,65 @@ void main() {
       expect(bufferingLabel(0), 'no backlog');
       expect(bufferingLabel(120), '120 ms queued');
       expect(bufferingLabel(900), contains('behind'));
+    });
+  });
+
+  group('link health', () {
+    test('item 9 has exactly four words and each has a sentence', () {
+      expect(healthWords, ['offline', 'weak', 'good', 'great']);
+      for (final word in healthWords) {
+        expect(healthHint(word), isNot(word), reason: '$word needs a message');
+      }
+    });
+
+    test('no grade says nothing, a stranger word is shown as it came', () {
+      // The hub's peer row before its first sealed heartbeat is the only empty
+      // grade the bridge sends. A sentence for it is a measurement nobody took.
+      expect(healthHint(''), '');
+      expect(healthHint('great+'), 'great+');
+    });
+
+    test('a figure that was never measured is not zero', () {
+      expect(formatLoss(null), noFigure);
+      expect(formatLoss(0), '0.0% lost');
+      expect(formatLoss(40), '0.4% lost');
+      expect(formatLoss(1250), '12.5% lost');
+      expect(formatFigure(null), noFigure);
+      expect(formatFigure(0), '0 ms');
+      expect(formatFigure(1500), '1.50 s');
+    });
+
+    test('a scripted row carries a grade and figures together', () {
+      final peer = fakePeer();
+      expect(healthWords, contains(peer.health));
+      expect(peer.lossBp, isNotNull);
+      final quiet = fakePeer(
+        health: '',
+        lossBp: null,
+        audioAgeMs: null,
+        jitterMs: null,
+      );
+      expect(quiet.health, '');
+      expect(quiet.lossBp, isNull);
+      final stopped = fakeSourceState(
+        running: false,
+        state: 'ended',
+        health: 'offline',
+        lossBp: null,
+        depthMs: null,
+        audioAgeMs: null,
+        hubJitterMs: null,
+      );
+      expect(stopped.health, 'offline');
+      expect(
+        [
+          stopped.lossBp,
+          stopped.depthMs,
+          stopped.audioAgeMs,
+          stopped.hubJitterMs,
+        ],
+        everyElement(isNull),
+      );
     });
   });
 
