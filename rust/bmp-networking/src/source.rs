@@ -71,7 +71,8 @@ pub struct SourceView {
     pub stats: SenderStats,
     /// The one word the UI prints, derived from the sender's state and the hub's heartbeat.
     pub ui: UiState,
-    /// This phone's grade of the link, capped by whatever the PC said about it.
+    /// This phone's grade of the link, capped by whatever the PC said about it, and `Offline`
+    /// whenever the word above says there is no session to grade. See [`graded`].
     pub health: Health,
     /// The 6 digit pairing code, empty until keys are derived.
     pub sas: String,
@@ -288,11 +289,27 @@ fn settled(sender: &Sender) -> bool {
     )
 }
 
+/// The grade a published row may carry, which is not always the tracker's.
+///
+/// Item 9. `Sender::forget` resets the health tracker, and a reset lands on `Weak` - the honest
+/// default for a session that has not been read yet, because before a first heartbeat "offline"
+/// would be a claim about a peer nobody has asked about. Past an ending the same word is the lie
+/// in the other direction: a link that exists and is merely poor, printed next to "refused". The
+/// three words that mean nothing is streaming here therefore carry the grade that agrees with
+/// them, which is the same answer `owner_gone` gives a source whose task died. A stopped phone
+/// and a dead one must not report two different nothings.
+fn graded(sender: &Sender) -> Health {
+    match sender.ui_state() {
+        UiState::Idle | UiState::Refused(_) | UiState::Ended(_) => Health::Offline,
+        _ => sender.health(),
+    }
+}
+
 fn publish(inner: &Inner, sender: &mut Sender) {
     let snap = SourceView {
         stats: sender.stats().clone(),
         ui: sender.ui_state(),
-        health: sender.health(),
+        health: graded(sender),
         sas: sender.sas(),
         datagram_bytes: sender.datagram_bytes() as u32,
         error: held(&inner.error).clone(),
