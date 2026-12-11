@@ -256,6 +256,11 @@ pub struct Sender {
     last_confirm: Option<Instant>,
     /// When we last sent a liveness ping.
     last_ping: Instant,
+    /// Something unauthenticated says this session is doubted, so the next beat may not wait
+    /// for the interval. One flag rather than one ping per packet: a hub that has forgotten us
+    /// rejects every audio packet, and answering each of those with a ping of our own would
+    /// turn its own silence into a flood.
+    probe_due: bool,
     /// When we last heard anything at all from the hub.
     last_rx: Option<Instant>,
     /// The hub's latest heartbeat, for the screens to show what the PC sees.
@@ -283,6 +288,7 @@ impl Sender {
             negotiated_buffer_ms: 0,
             last_confirm: None,
             last_ping: Instant::now(),
+            probe_due: false,
             last_rx: None,
             status: None,
             health: HealthTracker::default(),
@@ -702,10 +708,11 @@ impl Sender {
             self.last_confirm = Some(Instant::now());
         }
         let due = if awaiting { PENDING_PING } else { Duration::from_secs(1) };
-        if self.last_ping.elapsed() >= due {
+        if self.probe_due || self.last_ping.elapsed() >= due {
             let ping = self.sealed(MsgKind::Keepalive, Vec::new())?;
             let _ = self.link.send(&ping, self.cfg.hub).await;
             self.last_ping = Instant::now();
+            self.probe_due = false;
         }
         Ok(())
     }
@@ -726,9 +733,9 @@ impl Sender {
         if kind == MsgKind::Reject {
             // Plaintext: anyone on the LAN can send this, so it is evidence and not a
             // verdict once a session exists. A phone still waiting has nothing better
-            // to act on, so it ends the wait; a live phone treats it as a reason to
-            // doubt the link and keep reading, because the hub it is really talking to
-            // would seal a `Goodbye` instead.
+            // to act on, so it ends the wait; a live phone asks the hub what it means and
+            // keeps its claim, because the hub it is really talking to would seal a
+            // `Goodbye` instead.
             let reason = read_reject(bytes).unwrap_or(RejectReason::NotPaired);
             // And a phone that already holds the hub's sealed answer cannot have it argued
             // with. The farewell it was given outranks a byte anyone on the network could
@@ -737,12 +744,24 @@ impl Sender {
             // that begins by moving the state out of `Disconnected`.
             if matches!(
                 self.stats.state,
-                SenderState::Live | SenderState::Disconnected(_) | SenderState::Rejected(_)
+                SenderState::Disconnected(_) | SenderState::Rejected(_)
             ) {
                 log::warn!(
                     "bmp source: an unauthenticated reject arrived while {}",
                     self.stats.state.as_str()
                 );
+                return HubMsg::Ignored;
+            }
+            if matches!(self.stats.state, SenderState::Live) {
+                // Doubt is not a thing to do nothing about. Ask the hub now rather than at the
+                // next scheduled ping, because the honest reading of this byte is that the hub
+                // no longer knows this slot: if that is true, the reply is more rejects and no
+                // sealed news, and asking early is how the phone finds out sooner. Asking is all
+                // it is. The claim does not move, since a hub that means this seals a `Goodbye`.
+                log::warn!(
+                    "bmp source: an unauthenticated reject arrived while live, asking the hub"
+                );
+                self.probe_due = true;
                 return HubMsg::Ignored;
             }
             self.stats.state = SenderState::Rejected(reason);
@@ -962,6 +981,7 @@ impl Sender {
         self.guard = ReplayGuard::for_phone();
         self.last_confirm = None;
         self.last_rx = None;
+        self.probe_due = false;
         self.status = None;
         self.health.reset();
         self.last_grade = None;
