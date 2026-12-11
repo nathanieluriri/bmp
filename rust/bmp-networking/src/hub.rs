@@ -1437,7 +1437,7 @@ impl Hub {
             let unanswered: Vec<[u8; 8]> = inner
                 .pending
                 .iter()
-                .filter(|(_, p| p.established_at.elapsed() >= self.cfg.pending_ttl))
+                .filter(|(_, p)| p.established_at.elapsed() >= self.cfg.pending_ttl)
                 .map(|(d, _)| *d)
                 .collect();
             for dev in unanswered {
