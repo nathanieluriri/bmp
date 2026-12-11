@@ -126,6 +126,25 @@ enum BmpTone { great, good, weak, danger, neutral }
 /// `Theme.of(context).brightness` at every call site.
 BmpPalette bmpPalette(BuildContext context) => BmpPalette.of(Theme.of(context).brightness);
 
+/// The readable ink for a plate filled with [tone]. The specified palette only
+/// names two on-colors, so this decides which one a given fill takes instead of
+/// letting each widget guess.
+Color bmpOn(BmpPalette p, Color tone) {
+  if (tone == p.accent || tone == p.danger) {
+    return p.onAccent;
+  }
+  if (tone == p.primary || tone == p.good || tone == p.great || tone == p.weak) {
+    return p.onPrimary;
+  }
+  // Everything else is a surface: a card, a plate, a background. Neither named
+  // on-color is meant for those (both are dark in the dark theme, both are white
+  // in the light one), so the ink comes from the text pair, which is designed
+  // against both ends of the ramp.
+  final light = bmpContrast(tone, BmpPalette.light.text);
+  final dark = bmpContrast(tone, BmpPalette.dark.text);
+  return light >= dark ? BmpPalette.light.text : BmpPalette.dark.text;
+}
+
 /// Relative luminance, 0 to 1. Delegates to the framework so the transfer
 /// function cannot drift from the one Flutter itself renders with.
 double bmpLuminance(Color c) => c.computeLuminance();

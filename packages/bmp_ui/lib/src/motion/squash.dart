@@ -50,19 +50,30 @@ class BmpPress {
   /// Whether the pointer is on it, which is the only thing a hover tone needs.
   bool get active => pressed || hovered;
 
+  /// The shadow of a plate at [rest] depth, pulled in as [squash] flattens it. A
+  /// press is two things happening at once: the plate squeezes and it falls
+  /// towards the ground it was floating above.
+  Offset shadowAt(Offset rest) {
+    final k = ((squash - low) / (1 - low)).clamp(0.0, 1.0);
+    return Offset.lerp(rest * 0.32, rest, k)!;
+  }
+
   /// Darker while held, lighter on hover, plain at rest. One place so a control
   /// cannot invent its own fourth tone.
-  Color fillFor(BmpPalette p, {Color? base}) {
+  Color fillFor(BmpPalette p, {Color? base}) => toneFor(p, base ?? p.surface);
+
+  /// The fill for a plate whose resting colour is [base], pulled towards the ink
+  /// line as the pointer arrives and further as it presses. [depth] scales that
+  /// pull: a large card wants less of it than a small button, because the same
+  /// colour shift over four times the area reads as a flash.
+  Color toneFor(BmpPalette p, Color base, {double depth = 1}) {
     if (!enabled) {
-      return (base ?? p.surface).withValues(alpha: 0.45);
+      // Washed towards the surface rather than made translucent: a see-through
+      // plate lets its own shadow show through the middle of it.
+      return Color.lerp(p.surface, base, 0.45)!;
     }
-    if (pressed) {
-      return base ?? p.raised;
-    }
-    if (hovered) {
-      return base == null ? p.surface : Color.lerp(base, p.raised, 0.5)!;
-    }
-    return base ?? p.surface;
+    final k = (pressed ? 0.3 : hovered ? 0.12 : 0.0) * depth;
+    return k == 0 ? base : Color.lerp(base, p.line, k)!;
   }
 }
 

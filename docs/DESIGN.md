@@ -130,6 +130,16 @@ widget inherits them rather than re-deciding them.
    outlines stay ink and paper. If a screen has two accent shapes it has one too many.
 8. **Effects decorate, they never carry information.** Every state, value and code is
    readable with the effects layer switched off.
+9. **Marks are drawn, not fonted.** There is no icon font in BMP. Every glyph in the set
+   lives in `paint/glyph.dart` on a 24 unit grid, with the same round caps and one stroke
+   weight as every plate outline, so a golden shows the real picture and a mark can take
+   the ink of whatever sits behind it.
+10. **Disabled means washed, not translucent.** A plate that lets light through also lets
+    its own shadow through, which reads as a smudge rather than an inactive control. A
+    disabled fill is mixed towards the surface colour instead of given an alpha.
+11. **Ink is measured.** `bmpOn()` returns the text colour for a fill. Where neither named
+    on-colour works, which is every surface, it takes whichever end of the text ramp has
+    the better contrast against the fill. A label is never left to guess.
 
 ## 4. Motion
 
