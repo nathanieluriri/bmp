@@ -317,7 +317,12 @@ final List<BmpPcStage> bmpPcStages = [
   ),
   BmpPcStage(
     'No audio engine',
-    _on.copyWith(bridgeError: 'bmp_bridge.dll was not found next to BMP.exe.'),
+    const BmpPcModel(
+      firstRun: false,
+      bridgeError: 'bmp_bridge.dll was not found next to bmp_desktop.exe.',
+      outputs: outputs,
+      settings: baseSettings,
+    ),
     note: 'a half-installed build explains itself instead of showing a blank window',
   ),
   BmpPcStage(

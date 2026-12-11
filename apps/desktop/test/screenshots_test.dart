@@ -3,6 +3,8 @@
 // Runs only when BMP_SHOT_DIR names a folder, which is how CI refreshes
 // docs/screenshots. Without it every test here skips, so a normal gate run costs
 // nothing and writes nothing.
+// Material from the SDK is deliberate, so this builds on either side of 3.47.
+// ignore_for_file: deprecated_member_use
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -22,6 +24,7 @@ const List<String> _picked = [
   'Pick an output',
   'Test sound playing',
   'No output found',
+  'No audio engine',
   'Firewall help',
   'Waiting for a phone',
   'Approve a code',

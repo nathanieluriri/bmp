@@ -296,11 +296,13 @@ Phone screens: welcome, open BMP on your PC, searching, one PC found, several fo
 found with manual address, connecting, compare code, waiting for approval, capture
 explainer, capture denied, connected but quiet, streaming, silent audio warning, weak
 health, reconnecting, a screen per refusal, ended, returning user, settings, advanced.
+Plus a banner over any of them when the native engine will not load, because a shell
+that starts without it has to say so rather than show dead buttons.
 
 PC screens: welcome, choose output with test sound, firewall help, waiting for a phone,
 approve a pairing code, one through four phones, a phone muted, a phone paused, weak
 health, reconnecting, output device lost, paired devices with last seen and Forget,
-settings, advanced.
+settings, advanced. The same engine banner sits above the hub pane.
 
 Copy rules. Plain words, second person, one instruction visible at a time. Never "error",
 "failed", "invalid" without a next step in the same breath. Numbers keep their units. A
