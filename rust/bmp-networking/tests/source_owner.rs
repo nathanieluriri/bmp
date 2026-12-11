@@ -371,3 +371,72 @@ async fn stopping_a_waiting_phone_ends_the_task_and_clears_the_pc() {
         row.map(|p| p.audio_packets).unwrap_or(0)
     );
 }
+
+/// Item 1's last sentence, for the ending nobody asks for: the task dies.
+///
+/// Every way out of the owner loop publishes an ending, so a phone that was stopped, refused or
+/// simply tired of waiting reports `Idle`. A task that dies is the case with nobody left to
+/// say so. Its last snapshot stays the answer to every later read, and while that snapshot says
+/// `Live` the bridge reports `running: true`, so a phone whose owner is gone goes on claiming
+/// sound on a socket nobody reads, beside a pairing code nobody can confirm.
+///
+/// A panic cannot be provoked from outside the task without a hook that only tests would use, and
+/// abandoning the runtime is the same observable event with a cleaner cause: the task's future is
+/// dropped where it stands, with none of its exit paths run.
+#[test]
+fn a_source_whose_owner_task_died_stops_claiming_sound() {
+    let rt = tokio::runtime::Runtime::new().expect("a runtime to abandon");
+    let h = rt.block_on(async {
+        let (hub, _stop) = spawn("owner-died", auto()).await;
+        let h = source(hub.addr().expect("hub addr"), "owner-died", Duration::from_secs(5)).await;
+        let lived = reaches(
+            || h.snapshot().stats.state == SenderState::Live,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(
+            lived,
+            "an auto-accepting hub never made the owner task live, so there is no claim here to \
+             take back"
+        );
+        for _ in 0..40 {
+            h.push_pcm(&tone(50, 500.0));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let warm = h.snapshot();
+        assert!(
+            warm.streaming(),
+            "the row never claimed sound in the first place, so this test would prove nothing: \
+             {:?}",
+            warm.ui
+        );
+        h
+    });
+
+    rt.shutdown_timeout(Duration::ZERO);
+    let died = Instant::now() + Duration::from_secs(2);
+    while h.alive() && Instant::now() < died {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !h.alive(),
+        "the owner task is still running after its runtime was abandoned, so the row below is \
+         being kept current by something"
+    );
+
+    let snap = h.snapshot();
+    assert!(
+        !snap.streaming(),
+        "nothing owns this session any more, and the row still says sound is moving"
+    );
+    assert_eq!(
+        snap.stats.state,
+        SenderState::Idle,
+        "a source whose task died is still reporting a session, which the bridge hands to a \
+         screen as `running: true`"
+    );
+    assert!(
+        !snap.error.is_empty(),
+        "the row says nothing about the one thing a person needs to know: nobody is running it"
+    );
+}
