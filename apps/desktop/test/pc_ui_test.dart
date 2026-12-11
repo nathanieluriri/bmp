@@ -1,6 +1,6 @@
 // State coverage for the PC. Every stage in preview_data is painted in both
-// themes, at a wide and a narrow window, the keys hub_page.dart already tests for
-// still exist, and a tap does the thing it names.
+// themes, at a wide and a narrow window, the keys hub_view.dart relies on still
+// exist, and a tap does the thing it names.
 // Material from the SDK is deliberate, so this builds on either side of 3.47.
 // ignore_for_file: deprecated_member_use
 import 'package:bmp_desktop/ui/pc_app.dart';

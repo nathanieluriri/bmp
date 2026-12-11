@@ -79,6 +79,19 @@ class BmpPcShell extends StatelessWidget {
                 child: Column(
                   children: [
                     if (!wide) const SizedBox(height: BmpTokens.gapSm),
+                    // Every pane, because a missing engine stops all of them.
+                    if (model.bridgeError != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(BmpTokens.gap, 0, BmpTokens.gap, BmpTokens.gapSm),
+                        child: BmpBanner(
+                          key: const Key('startup-error'),
+                          title: 'No audio engine',
+                          body: model.bridgeError!,
+                          tone: BmpTone.danger,
+                          actionLabel: 'Try again',
+                          onAction: actions.onStart,
+                        ),
+                      ),
                     Expanded(child: _body()),
                   ],
                 ),
@@ -161,7 +174,8 @@ class _Rail extends StatelessWidget {
       (BmpGlyph.desktop, 'Hub', BmpPane.hub, model.requests.length, actions.onBack ?? actions.onStart),
       (BmpGlyph.phone, 'Phones', BmpPane.devices, 0, actions.onOpenDevices),
       (BmpGlyph.settings, 'Settings', BmpPane.settings, 0, actions.onOpenSettings),
-      (BmpGlyph.check, 'Components', BmpPane.gallery, 0, actions.onOpenGallery),
+      if (model.features.gallery)
+        (BmpGlyph.check, 'Components', BmpPane.gallery, 0, actions.onOpenGallery),
     ];
   }
 }
@@ -291,7 +305,8 @@ class _TopStrip extends StatelessWidget {
             actions.onOpenSettings,
             up: model.pane == BmpPane.settings || model.pane == BmpPane.advanced,
           ),
-          cell(BmpGlyph.check, 'Components', actions.onOpenGallery, up: model.pane == BmpPane.gallery),
+          if (model.features.gallery)
+            cell(BmpGlyph.check, 'Components', actions.onOpenGallery, up: model.pane == BmpPane.gallery),
         ],
       ),
     );

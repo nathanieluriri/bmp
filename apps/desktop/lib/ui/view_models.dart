@@ -255,15 +255,20 @@ class BmpPeer {
           : phase.label;
 
   /// The one sentence a row needs under the name.
-  String get detail {
-    final bits = <String>[
+  String get detail => _bits(counters: true).join(' · ');
+
+  /// The same row with the packet, byte, codec and buffer figures left out, for
+  /// an app that only shows those on Advanced.
+  String get plainDetail => _bits(counters: false).join(' · ');
+
+  List<String> _bits({required bool counters}) {
+    return <String>[
       if (addr.isNotEmpty) addr,
-      if (codecLabel.isNotEmpty) codecLabel,
-      if (depthMs > 0) 'buffered $depthMs ms',
+      if (counters && codecLabel.isNotEmpty) codecLabel,
+      if (counters && depthMs > 0) 'buffered $depthMs ms',
       ?lastSeen,
       ?endedNote,
     ];
-    return bits.join(' · ');
   }
 
   /// Same phone, a few fields different. Here because a hub re-sends the whole
@@ -304,6 +309,28 @@ class BmpPeer {
       endedNote: endedNote ?? this.endedNote,
     );
   }
+}
+
+/// Which controls the app behind this model can actually honour. Every flag is
+/// on by default, so the preview and the UI tests see the whole design. The
+/// shipped app turns off what has no backend, so nobody is offered a switch that
+/// does nothing.
+class BmpPcFeatures {
+  const BmpPcFeatures({
+    this.gallery = true,
+    this.testTone = true,
+    this.debugLog = true,
+    this.counters = true,
+    this.wipeKeys = true,
+  });
+
+  final bool gallery;
+  final bool testTone;
+  final bool debugLog;
+
+  /// Packet, byte, codec and drop figures. Only Advanced ever shows them.
+  final bool counters;
+  final bool wipeKeys;
 }
 
 /// The toggles this PC owns. Mirrors the fields `HubStartDto` and the engine take.
@@ -415,6 +442,7 @@ class BmpPcModel {
     this.recording = false,
     this.recordedLabel = '',
     this.settings = const BmpPcSettings(),
+    this.features = const BmpPcFeatures(),
   });
 
   final BmpPane pane;
@@ -478,6 +506,7 @@ class BmpPcModel {
   final bool recording;
   final String recordedLabel;
   final BmpPcSettings settings;
+  final BmpPcFeatures features;
 
   int get streamingCount =>
       phones.where((p) => p.phase == BmpPeerPhase.streaming && !p.muted).length;
@@ -528,6 +557,7 @@ class BmpPcModel {
     bool? recording,
     String? recordedLabel,
     BmpPcSettings? settings,
+    BmpPcFeatures? features,
     /// Back to the Windows default: choosing "no particular device" is a real
     /// choice, and it cannot be spelled with null.
     bool useSystemOutput = false,
@@ -567,6 +597,7 @@ class BmpPcModel {
       recording: recording ?? this.recording,
       recordedLabel: recordedLabel ?? this.recordedLabel,
       settings: settings ?? this.settings,
+      features: features ?? this.features,
     );
   }
 }

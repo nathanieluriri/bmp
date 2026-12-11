@@ -55,7 +55,7 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
             tone: BmpTone.weak,
           ),
         if (_advanced) ..._advancedSections() else ..._everydaySections(),
-        _paired(),
+        if (_m.features.pairedList) _paired(),
         BmpSection(
           label: 'This phone',
           children: [
@@ -66,12 +66,14 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
                   BmpStat(label: 'Name the PC sees', value: _s.identity),
                   const SizedBox(height: BmpTokens.gapSm),
                   const BmpStat(label: 'Version', value: '0.1.0'),
-                  const SizedBox(height: BmpTokens.gapSm),
-                  BmpStat(
-                    label: 'Paired with',
-                    value: _m.lastPc == null ? 'Nobody yet' : _m.lastPc!.name,
-                    tone: _m.lastPc == null ? BmpTone.neutral : BmpTone.good,
-                  ),
+                  if (_m.features.pairedList) ...[
+                    const SizedBox(height: BmpTokens.gapSm),
+                    BmpStat(
+                      label: 'Paired with',
+                      value: _m.lastPc == null ? 'Nobody yet' : _m.lastPc!.name,
+                      tone: _m.lastPc == null ? BmpTone.neutral : BmpTone.good,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -105,7 +107,7 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
             expand: true,
             onTap: widget.actions.onOpenAdvanced,
           )
-        else
+        else if (_m.features.reset)
           BmpHoldButton(
             key: const Key('reset'),
             label: 'Hold to reset everything',
@@ -149,29 +151,34 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
               ],
             ),
           ),
-          BmpCard(
-            child: Column(
-              children: [
-                BmpToggle(
-                  key: const Key('keep-awake'),
-                  label: 'Keep this phone awake',
-                  description: 'Otherwise Android sleeps the Wi-Fi and the audio '
-                      'stops after a minute.',
-                  value: _s.keepAwake,
-                  onChanged: (v) => _change(_s.copyWith(keepAwake: v)),
-                ),
-                const SizedBox(height: BmpTokens.gap),
-                BmpToggle(
-                  key: const Key('auto-reconnect'),
-                  label: 'Reconnect by itself',
-                  description: 'If the PC comes back, this phone starts sending '
-                      'again without a tap.',
-                  value: _s.autoStart,
-                  onChanged: (v) => _change(_s.copyWith(autoStart: v)),
-                ),
-              ],
+          if (_m.features.keepAwake || _m.features.autoReconnect)
+            BmpCard(
+              child: Column(
+                children: [
+                  if (_m.features.keepAwake) ...[
+                    BmpToggle(
+                      key: const Key('keep-awake'),
+                      label: 'Keep this phone awake',
+                      description: 'Otherwise Android sleeps the Wi-Fi and the audio '
+                          'stops after a minute.',
+                      value: _s.keepAwake,
+                      onChanged: (v) => _change(_s.copyWith(keepAwake: v)),
+                    ),
+                    if (_m.features.autoReconnect)
+                      const SizedBox(height: BmpTokens.gap),
+                  ],
+                  if (_m.features.autoReconnect)
+                    BmpToggle(
+                      key: const Key('auto-reconnect'),
+                      label: 'Reconnect by itself',
+                      description: 'If the PC comes back, this phone starts sending '
+                          'again without a tap.',
+                      value: _s.autoStart,
+                      onChanged: (v) => _change(_s.copyWith(autoStart: v)),
+                    ),
+                ],
+              ),
             ),
-          ),
         ],
       ),
       BmpSection(
@@ -188,34 +195,37 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
                       ? 'Allowed. BMP reads what is playing, never the microphone.'
                       : 'Not allowed yet. Android asks the first time you start.',
                 ),
-                const SizedBox(height: BmpTokens.gap),
-                _PermissionLine(
-                  granted: _s.keepAwake,
-                  title: 'Ignore battery optimisation',
-                  body: _s.keepAwake
-                      ? 'Asked for on this Android version.'
-                      : 'Turn on "Keep this phone awake" to ask.',
-                ),
+                if (_m.features.battery) ...[
+                  const SizedBox(height: BmpTokens.gap),
+                  _PermissionLine(
+                    granted: _s.keepAwake,
+                    title: 'Ignore battery optimisation',
+                    body: _s.keepAwake
+                        ? 'Asked for on this Android version.'
+                        : 'Turn on "Keep this phone awake" to ask.',
+                  ),
+                ],
               ],
             ),
           ),
         ],
       ),
-      BmpSection(
-        label: 'Logging',
-        children: [
-          BmpCard(
-            child: BmpToggle(
-              key: const Key('debug-log'),
-              label: 'Write a debug log',
-              description: 'A text file you can send with a bug report. It never '
-                  'contains the audio.',
-              value: _s.debugLog,
-              onChanged: (v) => _change(_s.copyWith(debugLog: v)),
+      if (_m.features.debugLog)
+        BmpSection(
+          label: 'Logging',
+          children: [
+            BmpCard(
+              child: BmpToggle(
+                key: const Key('debug-log'),
+                label: 'Write a debug log',
+                description: 'A text file you can send with a bug report. It never '
+                    'contains the audio.',
+                value: _s.debugLog,
+                onChanged: (v) => _change(_s.copyWith(debugLog: v)),
+              ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
     ];
   }
 
@@ -246,22 +256,24 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
                   suffixText: '${_s.bitrate} kbit/s',
                   onChanged: (v) => _change(_s.copyWith(bitrate: v.round())),
                 ),
-                const SizedBox(height: BmpTokens.gapSm),
-                BmpSlider(
-                  key: const Key('buffer'),
-                  label: 'Buffer',
-                  value: _s.bufferMs.toDouble(),
-                  min: 40,
-                  max: 500,
-                  suffixText: '${_s.bufferMs} ms',
-                  onChanged: (v) => _change(_s.copyWith(bufferMs: v.round())),
-                ),
-                const SizedBox(height: BmpTokens.gapSm),
-                Text(
-                  'A bigger buffer hides a bad network but adds delay. Under '
-                  '80 ms you will hear the difference on video.',
-                  style: BmpType.meta(_p).copyWith(color: _p.muted),
-                ),
+                if (_m.features.buffer) ...[
+                  const SizedBox(height: BmpTokens.gapSm),
+                  BmpSlider(
+                    key: const Key('buffer'),
+                    label: 'Buffer',
+                    value: _s.bufferMs.toDouble(),
+                    min: 40,
+                    max: 500,
+                    suffixText: '${_s.bufferMs} ms',
+                    onChanged: (v) => _change(_s.copyWith(bufferMs: v.round())),
+                  ),
+                  const SizedBox(height: BmpTokens.gapSm),
+                  Text(
+                    'A bigger buffer hides a bad network but adds delay. Under '
+                    '80 ms you will hear the difference on video.',
+                    style: BmpType.meta(_p).copyWith(color: _p.muted),
+                  ),
+                ],
               ],
             ),
           ),
@@ -275,16 +287,18 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                BmpTextField(
-                  key: const Key('hub-address'),
-                  label: 'Hub address',
-                  controller: _hub,
-                  hint: '192.168.1.10:9413',
-                  helper: 'Used when discovery finds nothing.',
-                  keyboardType: TextInputType.url,
-                  onSubmitted: (v) => _change(_s.copyWith(hubAddress: v)),
-                ),
-                const SizedBox(height: BmpTokens.gapSm),
+                if (_m.features.hubAddress) ...[
+                  BmpTextField(
+                    key: const Key('hub-address'),
+                    label: 'Hub address',
+                    controller: _hub,
+                    hint: '192.168.1.10:9413',
+                    helper: 'Used when discovery finds nothing.',
+                    keyboardType: TextInputType.url,
+                    onSubmitted: (v) => _change(_s.copyWith(hubAddress: v)),
+                  ),
+                  const SizedBox(height: BmpTokens.gapSm),
+                ],
                 BmpTextField(
                   key: const Key('device-name'),
                   label: 'Name the PC sees',

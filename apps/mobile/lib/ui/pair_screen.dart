@@ -329,6 +329,7 @@ class _BmpPairScreenState extends State<BmpPairScreen> {
             ),
             const SizedBox(height: BmpTokens.gapSm),
             BmpButton(
+              key: const Key('connect-typed'),
               label: 'Connect',
               icon: BmpGlyph.link,
               onTap: () => _connect(null),

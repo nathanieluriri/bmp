@@ -191,6 +191,36 @@ class BmpFoundPc {
       ].join(' · ');
 }
 
+/// Which controls the app behind this model can actually honour. Every flag is
+/// on by default, so the preview and the UI tests see the whole design. The
+/// shipped app turns off what has no backend, so nobody is offered a switch that
+/// does nothing.
+class BmpPhoneFeatures {
+  const BmpPhoneFeatures({
+    this.keepAwake = true,
+    this.battery = true,
+    this.autoReconnect = true,
+    this.debugLog = true,
+    this.counters = true,
+    this.buffer = true,
+    this.hubAddress = true,
+    this.pairedList = true,
+    this.reset = true,
+  });
+
+  final bool keepAwake;
+  final bool battery;
+  final bool autoReconnect;
+  final bool debugLog;
+
+  /// Packet, byte, codec and drop figures. Only Advanced ever shows them.
+  final bool counters;
+  final bool buffer;
+  final bool hubAddress;
+  final bool pairedList;
+  final bool reset;
+}
+
 /// The toggles and numbers the phone owns.
 class BmpPhoneSettings {
   const BmpPhoneSettings({
@@ -278,6 +308,7 @@ class BmpPhoneModel {
     this.datagram = 0,
     this.drops = 0,
     this.settings = const BmpPhoneSettings(),
+    this.features = const BmpPhoneFeatures(),
   });
 
   /// Which of the phone's panes is up.
@@ -335,6 +366,7 @@ class BmpPhoneModel {
   final int datagram;
   final int drops;
   final BmpPhoneSettings settings;
+  final BmpPhoneFeatures features;
 
   /// True when the phone is connected and the PC says it is hearing this phone.
   bool get streaming => phase == BmpPhase.streaming;
@@ -375,6 +407,7 @@ class BmpPhoneModel {
     int? datagram,
     int? drops,
     BmpPhoneSettings? settings,
+    BmpPhoneFeatures? features,
     /// The code, the PC's name and every complaint belonged to the attempt that
     /// just ended, so none of them outlive it.
     bool endedAttempt = false,
@@ -411,6 +444,7 @@ class BmpPhoneModel {
       datagram: datagram ?? this.datagram,
       drops: drops ?? this.drops,
       settings: settings ?? this.settings,
+      features: features ?? this.features,
     );
   }
 }

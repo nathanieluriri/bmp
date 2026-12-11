@@ -62,7 +62,7 @@ class _BmpLiveScreenState extends State<BmpLiveScreen> {
         ),
         _capture(p),
         ..._warnings(p),
-        _stats(p),
+        if (_m.features.counters) _stats(p),
         BmpButton(
           key: const Key('disconnect'),
           label: 'Disconnect',
@@ -113,14 +113,17 @@ class _BmpLiveScreenState extends State<BmpLiveScreen> {
 
   String _linkLine(BmpPalette p) {
     final backlog = _m.backlogMs;
+    final counters = _m.features.counters;
     if (_m.phase == BmpPhase.reconnecting) {
       return 'Waiting for the PC to answer.';
     }
     if (backlog <= 0) {
-      return 'No backlog. ${_m.datagram} byte packets.';
+      return counters ? 'No backlog. ${_m.datagram} byte packets.' : 'No backlog.';
     }
     if (backlog < 250) {
-      return '$backlog ms queued, ${_m.datagram} byte packets.';
+      return counters
+          ? '$backlog ms queued, ${_m.datagram} byte packets.'
+          : '$backlog ms queued.';
     }
     return 'Backlog ${(backlog / 1000).toStringAsFixed(1)} s. The Wi-Fi is behind.';
   }
@@ -212,9 +215,7 @@ class _BmpLiveScreenState extends State<BmpLiveScreen> {
           ),
           const SizedBox(height: BmpTokens.gapSm),
           Text(
-            _m.backlogMs > 0
-                ? '${_m.packets} packets · ${_m.bytesLabel} · ${_m.backlogMs} ms queued'
-                : '${_m.packets} packets · ${_m.bytesLabel}',
+            _figures(),
             key: const Key('buffering'),
             style: BmpType.meta(p).copyWith(color: p.muted),
           ),
@@ -228,6 +229,18 @@ class _BmpLiveScreenState extends State<BmpLiveScreen> {
         ],
       ),
     );
+  }
+
+  /// The line under the meter. Figures stay on Advanced when the app behind the
+  /// screen has nothing to show there.
+  String _figures() {
+    if (!_m.features.counters) {
+      return _m.backlogMs > 0 ? '${_m.backlogMs} ms queued' : 'Keeping up';
+    }
+    if (_m.backlogMs > 0) {
+      return '${_m.packets} packets · ${_m.bytesLabel} · ${_m.backlogMs} ms queued';
+    }
+    return '${_m.packets} packets · ${_m.bytesLabel}';
   }
 
   /// The three things that quietly ruin a session, said out loud instead of left
@@ -258,8 +271,11 @@ class _BmpLiveScreenState extends State<BmpLiveScreen> {
         key: const Key('weak'),
         title: 'Audio is dropping',
         body: _m.drops > 0
-            ? '${_m.drops} frames dropped. Moving closer to the router usually '
-                'fixes this.'
+            ? (_m.features.counters
+                ? '${_m.drops} frames dropped. Moving closer to the router usually '
+                    'fixes this.'
+                : 'Frames are dropping. Moving closer to the router usually fixes '
+                    'this.')
             : 'The link is weak. Moving closer to the router usually fixes this.',
         tone: BmpTone.weak,
       ));

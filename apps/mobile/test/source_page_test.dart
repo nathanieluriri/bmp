@@ -6,7 +6,7 @@
 /// phone-side control path (criteria 2, 3 and 7) is testable without a device.
 library;
 
-// See lib/source_page.dart for why the in-SDK Material library is deliberate.
+// See lib/source_view.dart for why the in-SDK Material library is deliberate.
 // ignore_for_file: deprecated_member_use
 
 import 'dart:typed_data';
@@ -15,7 +15,8 @@ import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:bmp_bridge/testing.dart';
 import 'package:bmp_mobile/capture.dart';
 import 'package:bmp_mobile/main.dart';
-import 'package:bmp_mobile/source_page.dart';
+import 'package:bmp_mobile/source_view.dart';
+import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -94,7 +95,7 @@ Future<Harness> mountSource(
   await tester.binding.setSurfaceSize(const Size(1000, 2200));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(MaterialApp(
-    home: SourcePage(
+    home: SourceView(
       source: source,
       capture: capture ??
           AudioCapture(
@@ -129,11 +130,12 @@ void main() {
   testWidgets('idle screen offers discovery and a typed address', (tester) async {
     await mountSource(tester, state: fakeSourceState(running: false, state: 'idle'));
 
-    expect(find.text('Not connected'), findsOneWidget);
-    expect(find.text('Not connected.'), findsOneWidget); // the hint
+    expect(find.text('NOT CONNECTED'), findsOneWidget);
+    expect(find.text('Find the PC'), findsOneWidget); // the lead
+    expect(find.textContaining('BMP has to be open on the PC'), findsOneWidget);
     expect(find.byKey(const Key('browse')), findsOneWidget);
     expect(find.byKey(const Key('address')), findsOneWidget);
-    expect(find.byKey(const Key('connect')), findsOneWidget);
+    expect(find.byKey(const Key('connect-typed')), findsOneWidget);
   });
 
   testWidgets('Find PCs queries mDNS behind a multicast lock', (tester) async {
@@ -161,11 +163,19 @@ void main() {
     await settle(tester);
 
     expect(h.backend.calls, contains('startSource:192.168.1.10:48090'));
-    expect(find.textContaining('Waiting for someone to press Allow on the PC'),
+    expect(
+        find.textContaining('Someone has to press Allow on the PC'),
         findsOneWidget);
-    // The code the user has to read across to the PC.
+    // The code the user has to read across to the PC, one painted plate per digit.
     expect(find.byKey(const Key('sas')), findsOneWidget);
-    expect(find.text('483920'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('sas')),
+        matching: find.byType(CustomPaint),
+      ),
+      findsNWidgets(6),
+    );
+    expect(find.textContaining('PC key DB94-0E0F-38ED-9B88'), findsOneWidget);
   });
 
   testWidgets('a typed host:port is parsed before connecting', (tester) async {
@@ -174,7 +184,7 @@ void main() {
         tester, state: fakeSourceState(running: false, state: 'idle'));
 
     await tester.enterText(find.byKey(const Key('address')), '10.0.0.5:48091');
-    await tester.tap(find.byKey(const Key('connect')));
+    await tester.tap(find.byKey(const Key('connect-typed')));
     await settle(tester);
 
     expect(h.backend.calls, contains('startSource:10.0.0.5:48091'));
@@ -186,10 +196,10 @@ void main() {
     final h = await mountSource(
         tester, state: fakeSourceState(running: false, state: 'idle'));
 
-    await tester.tap(find.byKey(const Key('connect')));
+    await tester.tap(find.byKey(const Key('connect-typed')));
     await settle(tester);
 
-    expect(find.byKey(const Key('notice')), findsOneWidget);
+    expect(find.text('Type an address, or find the PC first.'), findsOneWidget);
     expect(h.backend.calls, isNot(contains(startsWith('startSource'))));
   });
 
@@ -205,7 +215,7 @@ void main() {
     expect(log.methods, contains('grant'));
     expect(find.byKey(const Key('capture-error')), findsOneWidget);
     expect(find.textContaining('Capture not granted'), findsOneWidget);
-    expect(find.text('idle'), findsOneWidget);
+    expect(find.text('off'), findsOneWidget);
   });
 
   testWidgets('granted capture pushes decoded PCM into the sender',
@@ -215,7 +225,7 @@ void main() {
         tester, state: fakeSourceState(state: 'connected'));
 
     expect(log.methods, contains('available'));
-    expect(find.text('idle'), findsOneWidget);
+    expect(find.text('Allow capture'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('grant')));
     await settle(tester);
@@ -228,7 +238,9 @@ void main() {
     await settle(tester);
 
     expect(h.backend.calls, contains('pushPcm:960'));
-    expect(find.textContaining('peak 0.12'), findsOneWidget);
+    final meter = tester.widget<BmpAudioLevel>(find.byType(BmpAudioLevel));
+    expect(meter.level, closeTo(0.12, 0.01));
+    expect(meter.peak, closeTo(0.12, 0.01));
   });
 
   testWidgets('disconnect stops capture and tells Rust', (tester) async {
@@ -243,7 +255,7 @@ void main() {
 
     expect(log.methods, contains('stop'));
     expect(h.backend.calls, contains('stopSource'));
-    expect(find.text('idle'), findsOneWidget);
+    expect(find.text('NOT CONNECTED'), findsOneWidget);
   });
 
   testWidgets('stats show what was sent, and drops when there are any',
@@ -256,12 +268,12 @@ void main() {
     );
 
     expect(find.byKey(const Key('stats')), findsOneWidget);
-    expect(find.textContaining('412 packets'), findsOneWidget);
-    expect(find.textContaining('76 KB'), findsOneWidget);
-    expect(find.textContaining('opus'), findsOneWidget);
-    expect(find.textContaining('188 B/datagram'), findsOneWidget);
-    expect(find.textContaining('dropped 960 frames'), findsOneWidget);
-    expect(find.textContaining('encode 75 µs/block'), findsOneWidget);
+    expect(find.text('412'), findsOneWidget);
+    expect(find.text('76 KB'), findsOneWidget);
+    expect(find.text('Opus 96k'), findsOneWidget);
+    expect(find.textContaining('188 byte packets'), findsOneWidget);
+    expect(find.byKey(const Key('weak')), findsOneWidget);
+    expect(find.textContaining('960 frames dropped'), findsOneWidget);
   });
 
   testWidgets('the app shell wires identity and device name from Android',
@@ -293,7 +305,8 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1000, 2200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(BmpMobile(
-      backend: FakeBmpBackend(source: fakeSourceState(running: false, state: 'idle')),
+      backend:
+          FakeBmpBackend(source: fakeSourceState(state: 'streaming')),
       identity: 'device-42',
       deviceName: 'Pixel 8',
       startupError: 'bmp_bridge.dll is not present',

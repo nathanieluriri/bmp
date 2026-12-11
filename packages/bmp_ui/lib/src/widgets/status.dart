@@ -170,6 +170,7 @@ class BmpStatusPill extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: BmpTokens.gap, vertical: 6),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               CustomPaint(
                 size: const Size(11, 11),
@@ -181,7 +182,16 @@ class BmpStatusPill extends StatelessWidget {
                   label.toUpperCase(),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: BmpType.label(p).copyWith(color: color, fontSize: 11, letterSpacing: 1.2),
+                  // A line box taller than the mark next to it puts the extra
+                  // leading under the baseline, which reads as the word sitting
+                  // high in the plate.
+                  style: BmpType.label(p).copyWith(
+                    color: color,
+                    fontSize: 11,
+                    letterSpacing: 1.2,
+                    height: 1.0,
+                    leadingDistribution: TextLeadingDistribution.even,
+                  ),
                 ),
               ),
             ],

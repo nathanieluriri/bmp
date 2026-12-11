@@ -105,13 +105,14 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
                     size: BmpButtonSize.compact,
                     onTap: actions.onRefreshDevices,
                   ),
-                  BmpButton(
-                    key: const Key('test-tone'),
-                    label: widget.model.tonePlaying ? 'Stop the tone' : 'Play a test sound',
-                    icon: widget.model.tonePlaying ? BmpGlyph.stop : BmpGlyph.play,
-                    size: BmpButtonSize.compact,
-                    onTap: widget.model.tonePlaying ? actions.onStopTest : actions.onPlayTest,
-                  ),
+                  if (widget.model.features.testTone)
+                    BmpButton(
+                      key: const Key('test-tone'),
+                      label: widget.model.tonePlaying ? 'Stop the tone' : 'Play a test sound',
+                      icon: widget.model.tonePlaying ? BmpGlyph.stop : BmpGlyph.play,
+                      size: BmpButtonSize.compact,
+                      onTap: widget.model.tonePlaying ? actions.onStopTest : actions.onPlayTest,
+                    ),
                   if (widget.model.running)
                     BmpButton(
                       key: const Key('restart'),
@@ -344,15 +345,17 @@ class _Advanced extends StatelessWidget {
                       onChanged: (v) => actions.onSettingsChanged?.call(s.copyWith(recordPath: v)),
                     ),
                   ],
-                  const SizedBox(height: BmpTokens.gapSm),
-                  BmpToggle(
-                    key: const Key('debug-log'),
-                    label: 'Log every pairing attempt',
-                    value: s.debugLog,
-                    description: 'Writes refusals and key changes to the log, which '
-                        'is the only way to see a phone being turned away.',
-                    onChanged: (on) => actions.onSettingsChanged?.call(s.copyWith(debugLog: on)),
-                  ),
+                  if (model.features.debugLog) ...[
+                    const SizedBox(height: BmpTokens.gapSm),
+                    BmpToggle(
+                      key: const Key('debug-log'),
+                      label: 'Log every pairing attempt',
+                      value: s.debugLog,
+                      description: 'Writes refusals and key changes to the log, which '
+                          'is the only way to see a phone being turned away.',
+                      onChanged: (on) => actions.onSettingsChanged?.call(s.copyWith(debugLog: on)),
+                    ),
+                  ],
                   const SizedBox(height: BmpTokens.gap),
                   BmpStatGrid(items: {
                     'Packets': '${model.packets}',
@@ -369,29 +372,30 @@ class _Advanced extends StatelessWidget {
             ),
           ],
         ),
-        BmpSection(
-          label: 'Starting over',
-          children: [
-            BmpCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Wiping the keys makes every paired phone start again from a '
-                    'code. Nothing else is touched, and the hub has to restart.',
-                    style: BmpType.body(p).copyWith(color: p.muted),
-                  ),
-                  const SizedBox(height: BmpTokens.gap),
-                  BmpHoldButton(
-                    key: const Key('wipe-keys'),
-                    label: 'Hold to forget every phone',
-                    onConfirm: actions.onWipeKeys,
-                  ),
-                ],
+        if (model.features.wipeKeys)
+          BmpSection(
+            label: 'Starting over',
+            children: [
+              BmpCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Wiping the keys makes every paired phone start again from a '
+                      'code. Nothing else is touched, and the hub has to restart.',
+                      style: BmpType.body(p).copyWith(color: p.muted),
+                    ),
+                    const SizedBox(height: BmpTokens.gap),
+                    BmpHoldButton(
+                      key: const Key('wipe-keys'),
+                      label: 'Hold to forget every phone',
+                      onConfirm: actions.onWipeKeys,
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
       ],
     );
   }

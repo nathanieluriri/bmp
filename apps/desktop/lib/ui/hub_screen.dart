@@ -18,15 +18,6 @@ class BmpHubScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return BmpPcBody(
       children: [
-        if (model.bridgeError != null)
-          BmpBanner(
-            key: const Key('startup-error'),
-            title: 'No audio engine',
-            body: model.bridgeError!,
-            tone: BmpTone.danger,
-            actionLabel: 'Try again',
-            onAction: actions.onStart,
-          ),
         BmpStepper(steps: bmpPcSteps, index: bmpPcStep(model)),
         _TransportCard(model: model, actions: actions),
         if (model.outputLost)
@@ -52,10 +43,16 @@ class BmpHubScreen extends StatelessWidget {
         for (final request in model.requests)
           _ApprovalCard(key: Key('pending-${request.deviceId}'), model: model, request: request, actions: actions),
         if (model.phones.length > 1) _MixBar(model: model, actions: actions),
-        for (final peer in model.phones) _PhoneCard(key: Key('peer-${peer.deviceId}'), peer: peer, actions: actions),
+        for (final peer in model.phones)
+          _PhoneCard(
+            key: Key('peer-${peer.deviceId}'),
+            peer: peer,
+            counters: model.features.counters,
+            actions: actions,
+          ),
         if (model.phones.isEmpty && model.requests.isEmpty)
           _QuietCard(key: const Key('empty'), model: model, actions: actions),
-        if (model.running) _StatsCard(model: model),
+        if (model.running && model.features.counters) _StatsCard(model: model),
       ],
     );
   }
@@ -275,10 +272,18 @@ class _ApprovalCard extends StatelessWidget {
 
 /// One phone: level, its own volume, its own mute, and the way out.
 class _PhoneCard extends StatefulWidget {
-  const _PhoneCard({super.key, required this.peer, required this.actions});
+  const _PhoneCard({
+    super.key,
+    required this.peer,
+    required this.actions,
+    this.counters = true,
+  });
 
   final BmpPeer peer;
   final BmpPcActions actions;
+
+  /// False when the app has no counters outside Advanced.
+  final bool counters;
 
   @override
   State<_PhoneCard> createState() => _PhoneCardState();
@@ -292,6 +297,7 @@ class _PhoneCardState extends State<_PhoneCard> {
     final p = bmpPalette(context);
     final peer = widget.peer;
     final actions = widget.actions;
+    final detail = widget.counters ? peer.detail : peer.plainDetail;
     return BmpCard(
       title: peer.name,
       lead: BmpGlyphIcon(glyph: BmpGlyph.phone, size: 22, color: p.line),
@@ -318,8 +324,8 @@ class _PhoneCardState extends State<_PhoneCard> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               BmpHealthGlyph(health: peer.health, showWord: true),
-              if (peer.detail.isNotEmpty)
-                Text(peer.detail, style: BmpType.meta(p).copyWith(color: p.muted)),
+              if (detail.isNotEmpty)
+                Text(detail, style: BmpType.meta(p).copyWith(color: p.muted)),
             ],
           ),
           const SizedBox(height: BmpTokens.gapSm),
@@ -367,7 +373,7 @@ class _PhoneCardState extends State<_PhoneCard> {
                 ),
             ],
           ),
-          if (_open) ...[
+          if (_open && widget.counters) ...[
             const SizedBox(height: BmpTokens.gap),
             BmpOneLine(label: 'Sent to this PC', value: peer.bytesLabel),
             BmpOneLine(

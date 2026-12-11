@@ -32,13 +32,16 @@ class HubController extends ChangeNotifier {
 
   /// Where paired phones are remembered. Given by the app's documents dir.
   final String storePath;
-  final String name;
-  final int port;
-  final bool requirePairing;
-  final int maxSources;
+
+  /// Staged until the hub next starts, which is what the settings pane says on
+  /// the rows that need it.
+  String name;
+  int port;
+  bool requirePairing;
+  int maxSources;
   int bufferMs;
   final String identity;
-  final bool announce;
+  bool announce;
 
   /// The balanced target the toggle returns to when low-latency mode is off.
   static const int defaultBufferMs = 80;
@@ -52,8 +55,8 @@ class HubController extends ChangeNotifier {
   bool get lowLatency => bufferMs < defaultBufferMs;
 
   /// Diagnostic mode: capture the mix to this WAV instead of playing it. Empty
-  /// means play normally.
-  final String recordPath;
+  /// means play normally. Needs a restart.
+  String recordPath;
   final Duration pollInterval;
 
   /// The endpoint to open. Empty means the system default. Restart required.

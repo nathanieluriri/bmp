@@ -63,7 +63,7 @@ class BmpDevicesScreen extends StatelessWidget {
                   BmpDeviceRow(
                     key: Key('live-${peer.deviceId}'),
                     name: peer.name,
-                    sub: peer.detail,
+                    sub: model.features.counters ? peer.detail : peer.plainDetail,
                     icon: BmpGlyph.phone,
                     level: peer.muted ? 0 : peer.level,
                     health: peer.health,

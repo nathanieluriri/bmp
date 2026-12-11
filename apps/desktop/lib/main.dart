@@ -4,10 +4,12 @@
 import 'dart:io';
 
 import 'package:bmp_bridge/bmp_bridge.dart';
+import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'hub_page.dart';
+import 'hub_view.dart';
+import 'ui/view_models.dart';
 
 /// The LAN IPv4 the phone should dial. The hub binds 0.0.0.0, so its own socket
 /// address (`0.0.0.0:48090`) is useless to type on the phone; this picks a real,
@@ -106,12 +108,16 @@ class BmpDesktop extends StatefulWidget {
     required this.storePath,
     this.startupError,
     this.localIp = '',
+    this.features = shippedPcFeatures,
   });
 
   final BmpBackend backend;
   final String storePath;
   final String? startupError;
   final String localIp;
+
+  /// Off by default: the app on a PC may only offer what the bridge can do.
+  final BmpPcFeatures features;
 
   @override
   State<BmpDesktop> createState() => _BmpDesktopState();
@@ -139,15 +145,14 @@ class _BmpDesktopState extends State<BmpDesktop> {
     return MaterialApp(
       title: 'BMP',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2E7D66)),
-        useMaterial3: true,
-        visualDensity: VisualDensity.comfortable,
-      ),
-      home: HubPage(
+      themeMode: ThemeMode.system,
+      theme: BmpTheme.light(),
+      darkTheme: BmpTheme.dark(),
+      home: HubView(
         hub: hub,
         startupError: widget.startupError,
         localIp: widget.localIp,
+        features: widget.features,
       ),
     );
   }

@@ -3,10 +3,12 @@
 // ignore_for_file: deprecated_member_use
 
 import 'package:bmp_bridge/bmp_bridge.dart';
+import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 
 import 'capture.dart';
-import 'source_page.dart';
+import 'source_view.dart';
+import 'ui/view_models.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -87,6 +89,7 @@ class BmpMobile extends StatefulWidget {
     required this.deviceName,
     this.capture,
     this.startupError,
+    this.features = shippedPhoneFeatures,
   });
 
   final BmpBackend backend;
@@ -98,6 +101,10 @@ class BmpMobile extends StatefulWidget {
   final String deviceName;
   final AudioCapture? capture;
   final String? startupError;
+
+  /// Off by default, because the app on a phone is the thing that has to be
+  /// honest about what it can do.
+  final BmpPhoneFeatures features;
 
   @override
   State<BmpMobile> createState() => _BmpMobileState();
@@ -127,14 +134,14 @@ class _BmpMobileState extends State<BmpMobile> {
     return MaterialApp(
       title: 'BMP',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2E7D66)),
-        useMaterial3: true,
-      ),
-      home: SourcePage(
+      themeMode: ThemeMode.system,
+      theme: BmpTheme.light(),
+      darkTheme: BmpTheme.dark(),
+      home: SourceView(
         source: source,
         capture: widget.capture,
         startupError: widget.startupError,
+        features: widget.features,
       ),
     );
   }

@@ -30,10 +30,13 @@ class SourceController extends ChangeNotifier {
   /// Persisted label. Stable, because changing it changes the fingerprint the hub
   /// paired against.
   final String identity;
-  final String deviceName;
+
+  /// What a hub lists this phone as. Set by the sender screen, read when a session
+  /// starts, so a change takes effect at the next connect.
+  String deviceName;
   final String platform;
-  final bool preferOpus;
-  final int bitrate;
+  bool preferOpus;
+  int bitrate;
   final Duration approvalTimeout;
   final Duration pollInterval;
 

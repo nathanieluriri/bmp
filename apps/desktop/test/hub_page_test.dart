@@ -1,19 +1,20 @@
 /// Widget tests for the hub screen.
 ///
-/// These drive the real `HubPage` and `HubController` against `FakeBmpBackend`,
+/// These drive the real `HubView` and `HubController` against `FakeBmpBackend`,
 /// so the pairing flow (criterion 2), the per-source mixer (criterion 6) and the
 /// device chooser (criteria 1 and 4) are covered on any machine, with no Rust
 /// library, no Windows and no phone. The native side is covered by the Rust test
 /// suite; what is under test here is that the UI asks for the right thing.
 library;
 
-// See lib/hub_page.dart for why the in-SDK Material library is deliberate.
+// See lib/hub_view.dart for why the in-SDK Material library is deliberate.
 // ignore_for_file: deprecated_member_use
 
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:bmp_bridge/testing.dart';
-import 'package:bmp_desktop/hub_page.dart';
+import 'package:bmp_desktop/hub_view.dart';
 import 'package:bmp_desktop/main.dart';
+import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -65,7 +66,7 @@ Future<Harness> mountHub(
     // scan, not part of the hub snapshot.
     ..refreshDevices();
   addTearDown(hub.dispose);
-  await tester.pumpWidget(MaterialApp(home: HubPage(hub: hub)));
+  await tester.pumpWidget(MaterialApp(home: HubView(hub: hub)));
   return Harness(backend, hub);
 }
 
@@ -78,7 +79,7 @@ void main() {
     expect(find.byKey(const Key('start-stop')), findsOneWidget);
     expect(find.byKey(const Key('empty')), findsOneWidget);
     expect(
-      find.textContaining('Start the hub to let this PC accept audio'),
+      find.textContaining('Nothing is listening yet'),
       findsOneWidget,
     );
   });
@@ -91,8 +92,8 @@ void main() {
     await settle(tester);
 
     expect(h.backend.calls, contains('startHub:48090:true'));
-    expect(find.text('Listening on 0.0.0.0:48090'), findsOneWidget);
-    expect(find.textContaining('Waiting for a paired phone'), findsOneWidget);
+    expect(find.text('Listening'), findsOneWidget);
+    expect(find.textContaining('Waiting for a phone'), findsOneWidget);
   });
 
   testWidgets('the LAN address is shown for the phone to dial', (tester) async {
@@ -104,7 +105,7 @@ void main() {
       ..startPolling();
     addTearDown(hub.dispose);
     await tester.pumpWidget(MaterialApp(
-        home: HubPage(hub: hub, localIp: '192.168.0.157')));
+        home: HubView(hub: hub, localIp: '192.168.0.157')));
     await settle(tester);
 
     // The usable LAN address (not the 0.0.0.0 bind address) is on screen.
@@ -176,14 +177,13 @@ void main() {
     await settle(tester);
 
     expect(find.byKey(const Key('pending-$pendingId')), findsOneWidget);
-    expect(find.textContaining('Confirm this code matches the phone'),
-        findsOneWidget);
+    expect(find.textContaining('Pixel 8 wants to play here'), findsOneWidget);
     // The code itself is rendered large and selectable for reading across the room.
     expect(find.byKey(const Key('sas-$pendingId')), findsOneWidget);
     expect(find.byKey(const Key('allow-$pendingId')), findsOneWidget);
     expect(find.byKey(const Key('deny-$pendingId')), findsOneWidget);
-    // The instruction names the code the phone is showing.
-    expect(find.textContaining('Check its code is 483920'), findsOneWidget);
+    // The instruction tells the person what to do with the code the phone shows.
+    expect(find.textContaining('Allow only if every digit matches'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('allow-$pendingId')));
     await settle(tester);
@@ -214,13 +214,10 @@ void main() {
     await settle(tester);
 
     expect(find.byKey(const Key('peer-$peerId')), findsOneWidget);
-    expect(find.text('streaming'), findsOneWidget);
-    expect(find.textContaining('opus'), findsOneWidget);
-    expect(find.textContaining('82 ms buffered'), findsOneWidget);
-    expect(
-      find.textContaining('Playing 1 stream through WH-1000XM5'),
-      findsOneWidget,
-    );
+    expect(find.text('STREAMING'), findsOneWidget);
+    expect(find.textContaining('Opus'), findsOneWidget);
+    expect(find.textContaining('buffered 82 ms'), findsOneWidget);
+    expect(find.text('1 PLAYING'), findsOneWidget);
   });
 
   testWidgets('an unapproved peer gets no mixer controls', (tester) async {
@@ -231,10 +228,11 @@ void main() {
     );
     await settle(tester);
 
-    expect(find.text('awaiting approval'), findsOneWidget);
-    expect(find.byKey(const Key('gain-$peerId')), findsNothing);
-    expect(find.textContaining('Waiting for you to allow this pairing'),
-        findsOneWidget);
+    expect(find.text('WAITING FOR YOU'), findsOneWidget);
+    expect(
+      tester.widget<BmpSlider>(find.byKey(const Key('gain-$peerId'))).enabled,
+      isFalse,
+    );
   });
 
   testWidgets('level slider moves only that source', (tester) async {
@@ -294,9 +292,9 @@ void main() {
     );
     await settle(tester);
 
-    await tester.tap(find.byKey(const Key('device-dropdown')));
-    await open(tester);
-    await tester.tap(find.textContaining('Speakers (2 ch').last);
+    await tester.tap(find.byKey(const Key('nav-settings')));
+    await settle(tester);
+    await tester.tap(find.text('Speakers'));
     await settle(tester);
 
     expect(h.hub.preferredDevice, 'Speakers');
@@ -312,9 +310,9 @@ void main() {
     );
     await settle(tester);
 
-    await tester.tap(find.byKey(const Key('device-dropdown')));
-    await open(tester);
-    expect(find.textContaining('not usable by BMP'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('nav-settings')));
+    await settle(tester);
+    expect(find.textContaining('BMP cannot play to this one'), findsOneWidget);
   });
 
   testWidgets('stats panel reports the session counters', (tester) async {
@@ -332,11 +330,13 @@ void main() {
     await settle(tester);
 
     expect(find.byKey(const Key('stats')), findsOneWidget);
-    expect(find.textContaining('620 packets'), findsOneWidget);
-    expect(find.textContaining('113 KB'), findsOneWidget);
-    expect(find.textContaining('2 dropouts'), findsOneWidget);
-    expect(find.textContaining('1 mixed source(s)'), findsOneWidget);
-    expect(find.textContaining('Pixel 8 (0011223344556677)'), findsOneWidget);
+    expect(find.text('620'), findsOneWidget);
+    expect(find.text('113 KB'), findsOneWidget);
+    expect(find.textContaining('2 times the speakers asked'), findsOneWidget);
+    expect(find.text('1 PLAYING'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('nav-devices')));
+    await settle(tester);
+    expect(find.byKey(const Key('paired-0011223344556677')), findsOneWidget);
   });
 
   testWidgets('no audio backend is said out loud', (tester) async {
@@ -346,8 +346,8 @@ void main() {
     );
     await settle(tester);
 
-    expect(find.textContaining('No audio output device found'), findsOneWidget);
-    expect(find.textContaining('No usable audio endpoint'), findsOneWidget);
+    expect(find.byKey(const Key('output-lost')), findsOneWidget);
+    expect(find.textContaining('no speakers to play through'), findsOneWidget);
   });
 
   testWidgets('a failed start leaves the reason visible', (tester) async {
@@ -359,7 +359,7 @@ void main() {
     addTearDown(hub.dispose);
     await tester.binding.setSurfaceSize(const Size(1000, 2200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(MaterialApp(home: HubPage(hub: hub)));
+    await tester.pumpWidget(MaterialApp(home: HubView(hub: hub)));
     await settle(tester);
 
     await tester.tap(find.byKey(const Key('start-stop')));
