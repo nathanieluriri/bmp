@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Native-side copy of the palette background in
+         packages/bmp_ui/lib/src/design/palette.dart. Android paints the window
+         before Flutter draws its first frame, so a white flash here is a flash
+         the design system cannot take back. Night value is #121021, in
+         values-night/colors.xml. Keep both in step with the palette. -->
+    <color name="bmp_bg">#FFFBFAFF</color>
+</resources>
