@@ -230,6 +230,10 @@ pub struct SenderStats {
     pub depth_ms: u16,
     /// ms since the hub last decoded our audio, as the hub measured it.
     pub audio_age_ms: u32,
+    /// How uneven our arrivals looked at the hub, in ms, from its last heartbeat. `None` means
+    /// the PC has not measured or is a build that predates the figure, which a screen has to be
+    /// able to say, because a zero here is a claim that the link is even.
+    pub hub_jitter_ms: Option<u16>,
     /// The heartbeat's revision, so a caller can tell a new statement from a repeat.
     pub hub_rev: u32,
 }
@@ -612,6 +616,7 @@ impl Sender {
         self.stats.loss_bp = st.loss_bp;
         self.stats.depth_ms = st.depth_ms;
         self.stats.audio_age_ms = st.audio_age_ms;
+        self.stats.hub_jitter_ms = st.jitter();
         if st.echo_us > 0 {
             // Both stamps come from this one clock, so the difference needs no trust in the
             // hub's time. A wall-clock step can only make it nonsense in one direction, so
@@ -1009,6 +1014,7 @@ impl Sender {
         self.stats.loss_bp = 0;
         self.stats.depth_ms = 0;
         self.stats.audio_age_ms = 0;
+        self.stats.hub_jitter_ms = None;
         self.stats.hub_rev = 0;
         self.stats.state = SenderState::Idle;
     }

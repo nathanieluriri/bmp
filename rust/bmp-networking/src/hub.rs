@@ -16,10 +16,11 @@ use crate::transport::{PeerKey, UdpLink};
 use bmp_audio_engine::{AudioEngine, SourceEndpoint};
 use bmp_common::{
     decode_header, seq_counter, BmpError, BmpResult, CodecId, DeviceId, EndReason, Health,
-    HealthTracker, Header, Hello, Identity, LinkSample, MsgKind, PeerRecord, PeerStore, Reader,
-    RejectReason, ReplayGuard, SendSeq, Session, Stats, Status, Writer, CAP_STATUS, DEFAULT_PORT,
-    FRAMES_PER_PACKET, SOURCE_STALE_MS, STANDARD_CHANNELS, STATUS_APPROVED, STATUS_AUDIO_RECENT,
-    STATUS_MUTED, STATUS_PAUSED, STATUS_PENDING,
+    HealthTracker, Header, Hello, Identity, JitterEstimator, LinkSample, MsgKind, PeerRecord,
+    PeerStore, Reader, RejectReason, ReplayGuard, SendSeq, Session, Stats, Status, Writer,
+    CAP_STATUS, DEFAULT_PORT, FRAMES_PER_PACKET, JITTER_UNMEASURED, SOURCE_STALE_MS,
+    STANDARD_CHANNELS, STATUS_APPROVED, STATUS_AUDIO_RECENT, STATUS_MUTED, STATUS_PAUSED,
+    STATUS_PENDING,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -257,6 +258,10 @@ struct Slot {
     /// its own clock, which is the only clock both sides of that number agree on.
     last_audio: Option<Instant>,
     last_audio_ts: Option<u64>,
+    /// How uneven this source's arrivals have been, measured here because only this end sees
+    /// them. It starts and ends with the slot: a new session's packets have no spacing relation
+    /// to the old one's, and a figure carried across would be a measurement of nothing.
+    jitter: JitterEstimator,
     /// When we last spoke, so the repeat interval survives a slot doing anything else.
     last_status: Option<Instant>,
 }
@@ -338,6 +343,19 @@ impl Slot {
                 .unwrap_or(0),
             echo_us: self.last_audio_ts.unwrap_or(0),
             health: health.to_wire(),
+            // The buffer that absorbs this is `HubConfig::buffer_ms`; what travels here is the
+            // measurement of what the link did. Truncating to ms keeps the value under the
+            // sentinel, so a real reading can never be mistaken for "this hub never looked".
+            //
+            // Deliberately outside the `rev` test above. This number moves on almost every
+            // heartbeat on an ordinary link, and `rev` is reserved for what the phone must not
+            // miss; making a fresh measurement news would have every heartbeat claim to be news
+            // and undo the reason the revision exists.
+            jitter_ms: self
+                .jitter
+                .us()
+                .map(|us| (us / 1000).min(u64::from(JITTER_UNMEASURED - 1)) as u16)
+                .unwrap_or(JITTER_UNMEASURED),
         };
         let mut w = Writer::new();
         st.write(&mut w);
@@ -1055,7 +1073,8 @@ impl Hub {
                     slot.audio_packets += 1;
                     slot.bytes += payload.len() as u64;
                     let counter = seq_counter(h.seq);
-                    if slot.last_seq.map(|p| counter > p).unwrap_or(true) {
+                    let newest = slot.last_seq.map(|p| counter > p).unwrap_or(true);
+                    if newest {
                         slot.last_seq = Some(counter);
                     }
                     if h.stream != slot.stream_id || !slot.accepted {
@@ -1067,6 +1086,14 @@ impl Hub {
                     // hub is throwing away.
                     slot.last_audio = Some(Instant::now());
                     slot.last_audio_ts = Some(h.ts_us);
+                    if newest {
+                        // Counted on this machine's monotonic clock rather than on any wall time,
+                        // so a clock step on either end cannot enter the figure, and only the
+                        // newest packet counts: a resend carries an older stamp beside a later
+                        // arrival, and feeding that would report the resend as a rough link.
+                        let arrived = slot.created.elapsed().as_micros() as u64;
+                        slot.jitter.observe(h.ts_us, arrived);
+                    }
                     let n = FRAMES_PER_PACKET * STANDARD_CHANNELS as usize;
                     let mut pcm = vec![0.0f32; n];
                     match slot.decoder.decode(&payload, &mut pcm) {
@@ -1258,6 +1285,7 @@ impl Hub {
             health_sent: Health::Weak,
             last_audio: None,
             last_audio_ts: None,
+            jitter: JitterEstimator::new(),
             last_status: None,
         };
 

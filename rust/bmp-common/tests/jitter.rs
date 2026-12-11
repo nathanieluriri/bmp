@@ -2,9 +2,10 @@
 //! arrivals is something it has to say rather than something the phone guesses.
 //!
 //! Two things are pinned here. The first is the measurement: a stream that arrives as evenly as
-//! it was spoken has no jitter to report, and one packet that comes late has to move the number
-//! and then let it settle again, because a figure that only ever climbs is an alarm rather than a
-//! measurement. The second is the shape of the answer on the wire, which is the part that decides
+//! it was spoken has no jitter to report, one packet that comes late has to move the number and
+//! then let it settle again, because a figure that only ever climbs is an alarm rather than a
+//! measurement, and a phone that corrects its own clock must not be reported as a link that fell
+//! apart. The second is the shape of the answer on the wire, which is the part that decides
 //! whether a phone and a PC built from different commits can still talk: the figure sits at the
 //! end of a `Status`, an older heartbeat that stops before it must still parse, and stopping early
 //! must not be read as "zero", because that would turn a PC that never looked into a PC that found
@@ -58,6 +59,30 @@ fn a_constant_offset_is_not_jitter() {
         );
     }
     assert_eq!(e.us(), Some(0), "a fixed half second trip");
+}
+
+#[test]
+fn a_step_on_the_senders_clock_is_not_a_rough_link() {
+    // The stamp compared here is the phone's wall clock, and phones correct their clocks: an NTP
+    // step after a suspend, or a person who landed somewhere else. One such step putting hours of
+    // wander on the screen would be a catastrophe no network caused, so a spacing beyond the
+    // hub's own staleness bar is dropped as the clock event it is rather than averaged in.
+    let mut e = JitterEstimator::new();
+    feed(&mut e, 10, usize::MAX, 0);
+    let before = e.us().expect("ten arrivals in step have been compared");
+    let start = 1_700_000_000_000_000u64;
+    for i in 10..16 {
+        e.observe(
+            start + i as u64 * 10_000 + 3_600_000_000,
+            start + 4_000_000 + i as u64 * 10_000,
+        );
+    }
+    assert_eq!(
+        e.us(),
+        Some(before),
+        "an hour of clock step moved the figure to {:?}",
+        e.us()
+    );
 }
 
 #[test]
