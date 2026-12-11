@@ -37,7 +37,7 @@ use bmp_common::{
 use bmp_networking::{
     build_announce, build_goodbye, build_query, hubs_from_message, parse, spawn_source,
     CAPABILITIES, DiscoveredHub, EngineSink, Hub, HubConfig, HubPeer, HubStats, SenderConfig,
-    SenderState, SourceHandle, SourceSink, SourceView, UdpLink, MDNS_GROUP_V4, MDNS_PORT,
+    SenderState, SourceHandle, SourceSink, SourceView, UiState, UdpLink, MDNS_GROUP_V4, MDNS_PORT,
 };
 use flutter_rust_bridge::frb;
 
@@ -301,6 +301,12 @@ pub struct SourceStateDto {
     /// Samples thrown away because the queue was full — the stutter counter.
     pub dropped_frames: u64,
     pub error: String,
+    /// Which refusal or ending `state` is reporting, as the variant's own name: `notPaired`,
+    /// `keyChanged`, `busy`, `versionMismatch`, `rateLimited`, `updateRequired`, `denied`,
+    /// `kicked`, `timeout`, `expired`, `hubStopping`, `replaced`, `unknown`. `None` for every
+    /// other state. `error` keeps the sentence for a log, and a screen picks its text from this
+    /// code instead of reading English (docs/INTEGRATION.md ask 2).
+    pub reason: Option<String>,
     /// Item 9's grade word: offline | weak | good | great, spelled as `Health::as_str` spells it.
     /// This phone's own reading, capped by whatever the PC sealed about the same stream, and
     /// `offline` exactly when `state` says there is no session to grade. The two fields are
@@ -1214,6 +1220,13 @@ fn state_dto(view: &SourceView, hub: &str) -> SourceStateDto {
     // longer claims a session, so the grade and the four numbers cannot disagree with the state
     // word beside them.
     let report = view.hub_heartbeat();
+    // Ask 2: the reason is part of the state word's own enum, so it is read from the same place
+    // `state` is. Nothing else can put a refusal code beside "streaming".
+    let reason = match &view.ui {
+        UiState::Refused(r) => Some(r.code().to_string()),
+        UiState::Ended(e) => Some(e.code().to_string()),
+        _ => None,
+    };
     SourceStateDto {
         running: !matches!(st.state, SenderState::Idle),
         state: view.ui.as_str().to_string(),
@@ -1230,6 +1243,7 @@ fn state_dto(view: &SourceView, hub: &str) -> SourceStateDto {
         queue_ms: view.queue_ms as u64,
         dropped_frames: view.dropped_frames,
         error: view.error.clone(),
+        reason,
         health: view.health.as_str().to_string(),
         loss_bp: report.map(|s| s.loss_bp as u32),
         depth_ms: report.map(|s| s.depth_ms as u32),

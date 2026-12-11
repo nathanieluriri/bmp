@@ -725,6 +725,20 @@ pub enum RejectReason {
 }
 
 impl RejectReason {
+    /// The variant's own name in lower camel case, which is how the phone's `BmpRefusal` spells
+    /// it. `as_str` below is a sentence for a log; a screen needs the code so it can choose its
+    /// own wording without reading English.
+    pub fn code(self) -> &'static str {
+        match self {
+            RejectReason::NotPaired => "notPaired",
+            RejectReason::KeyChanged => "keyChanged",
+            RejectReason::Busy => "busy",
+            RejectReason::VersionMismatch => "versionMismatch",
+            RejectReason::RateLimited => "rateLimited",
+            RejectReason::UpdateRequired => "updateRequired",
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             RejectReason::NotPaired => "device is not paired with this hub",
@@ -777,6 +791,20 @@ impl EndReason {
             5 => EndReason::HubStopping,
             6 => EndReason::Replaced,
             _ => EndReason::Unknown,
+        }
+    }
+
+    /// The variant's own name in lower camel case, matching the phone's `BmpEnded`. See
+    /// [`RejectReason::code`] for why a screen wants a code rather than the sentence.
+    pub fn code(self) -> &'static str {
+        match self {
+            EndReason::Unknown => "unknown",
+            EndReason::Denied => "denied",
+            EndReason::Kicked => "kicked",
+            EndReason::Timeout => "timeout",
+            EndReason::Expired => "expired",
+            EndReason::HubStopping => "hubStopping",
+            EndReason::Replaced => "replaced",
         }
     }
 
