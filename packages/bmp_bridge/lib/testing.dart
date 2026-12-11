@@ -175,10 +175,15 @@ HubStateDto fakeHubState({
       notice: '',
     );
 
+/// A source row, as the bridge would have returned it.
+///
+/// `sas` defaults to empty on purpose: Rust blanks the pairing code in the row unless the state
+/// word is one a person still has something to do with, so a fake that carried a code with
+/// every state would let a test pass against a row the bridge can never send.
 SourceStateDto fakeSourceState({
   bool running = true,
-  String state = 'live',
-  String sas = '483920',
+  String state = 'streaming',
+  String sas = '',
   String codec = 'opus',
   int packets = 0,
   int bytes = 0,
@@ -301,7 +306,11 @@ class FakeBmpBackend implements BmpBackend {
   Future<SourceStateDto> startSource(SourceStartDto cfg) async {
     calls.add('startSource:${cfg.hub}:${cfg.port}');
     _maybeThrow('startSource');
-    sourceStateValue = fakeSourceState(running: true, state: 'waiting for approval');
+    sourceStateValue = fakeSourceState(
+      running: true,
+      state: 'waiting for approval',
+      sas: '483920',
+    );
     return sourceStateValue;
   }
 

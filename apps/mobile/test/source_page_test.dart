@@ -197,7 +197,7 @@ void main() {
     final log = CaptureLog()
       ..deny = true
       ..install(tester.binding);
-    await mountSource(tester, state: fakeSourceState(state: 'live'));
+    await mountSource(tester, state: fakeSourceState(state: 'connected'));
 
     await tester.tap(find.byKey(const Key('grant')));
     await settle(tester);
@@ -211,7 +211,8 @@ void main() {
   testWidgets('granted capture pushes decoded PCM into the sender',
       (tester) async {
     final log = CaptureLog()..install(tester.binding);
-    final h = await mountSource(tester, state: fakeSourceState(state: 'live'));
+    final h = await mountSource(
+        tester, state: fakeSourceState(state: 'connected'));
 
     expect(log.methods, contains('available'));
     expect(find.text('idle'), findsOneWidget);
@@ -232,7 +233,8 @@ void main() {
 
   testWidgets('disconnect stops capture and tells Rust', (tester) async {
     final log = CaptureLog()..install(tester.binding);
-    final h = await mountSource(tester, state: fakeSourceState(state: 'live'));
+    final h = await mountSource(
+        tester, state: fakeSourceState(state: 'connected'));
 
     await tester.tap(find.byKey(const Key('grant')));
     await settle(tester);
@@ -250,7 +252,7 @@ void main() {
     await mountSource(
       tester,
       state: fakeSourceState(
-          state: 'live', packets: 412, bytes: 77456, droppedFrames: 960),
+          state: 'streaming', packets: 412, bytes: 77456, droppedFrames: 960),
     );
 
     expect(find.byKey(const Key('stats')), findsOneWidget);

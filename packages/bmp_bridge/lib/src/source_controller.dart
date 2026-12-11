@@ -49,6 +49,12 @@ class SourceController extends ChangeNotifier {
 
   bool get busy => _busy;
 
+  /// True only while the PC reports it is hearing this phone.
+  ///
+  /// This is a word about sound, not a permission. It must not gate capture: audio has to be
+  /// flowing for the PC to confirm it, so waiting for this before capturing would guarantee it
+  /// never turns true. [started] is the gate for that, and a screen may print "streaming" only
+  /// for this.
   bool get live => _state != null && isLive(_state!.state);
 
   bool get started => _state?.running ?? false;
@@ -56,7 +62,20 @@ class SourceController extends ChangeNotifier {
   /// The six digit code to compare with the PC. Empty until pairing gets that far.
   String get sas => _state?.sas ?? '';
 
-  String get hint => _error ?? sourceStateHint(_state?.state ?? 'idle');
+  /// Rust's own sentence about why the session is not running, empty while it has not stopped.
+  /// Item 7 wants a refusal and its reason on screen together, and the reason travels here
+  /// rather than inside the state word.
+  String get reason => _state?.error ?? '';
+
+  String get hint {
+    if (_error != null) {
+      return _error!;
+    }
+    if (reason.isNotEmpty) {
+      return reason;
+    }
+    return sourceStateHint(_state?.state ?? 'idle');
+  }
 
   /// Seconds of streaming. One packet is 10 ms of audio, so the counter divides
   /// straight out.

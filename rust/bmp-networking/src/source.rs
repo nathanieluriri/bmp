@@ -311,6 +311,20 @@ fn give_up(inner: &Arc<Inner>, sender: &mut Sender, why: &str) {
     publish(inner, sender);
 }
 
+/// Keep the answer on screen after the session it answered is gone.
+///
+/// Item 7: a refusal or a closing is the PC's own word about this phone, and it stays true when
+/// the task that heard it finishes. `forget` has to clear the session numbers, which takes the
+/// sender's state (and with it the derived word) back to `Idle`, so the verdict is put back
+/// afterwards rather than preserved by leaving a dead session in place. `owner_gone` keeps the
+/// same two words for the same reason: without this, a denied phone rests on "idle" and nobody
+/// is ever told the PC said no.
+fn keep_verdict(inner: &Arc<Inner>, verdict: UiState) {
+    if matches!(verdict, UiState::Refused(_) | UiState::Ended(_)) {
+        held(&inner.snap).ui = verdict;
+    }
+}
+
 /// Take the block that is next due, or `None` if nothing has been captured yet.
 fn take_block(inner: &Inner) -> Option<Vec<f32>> {
     let mut q = held(&inner.queue);
@@ -374,9 +388,13 @@ async fn run(
     // The cost is bounded by the caller's own `handshake_timeout`, and past that the hub has
     // heard nothing from us, so there is usually no row to clear anyway.
     if let Err(e) = sender.connect(&id, device_id, record.as_ref()).await {
+        // A handshake can be refused rather than merely unanswered - a hub that will not encrypt,
+        // or one too old for this pairing - and that verdict belongs on the screen.
+        let verdict = sender.ui_state();
         give_up(&inner, &mut sender, &format!("pairing failed: {e}"));
         sender.forget();
         publish(&inner, &mut sender);
+        keep_verdict(&inner, verdict);
         return;
     }
     publish(&inner, &mut sender);
@@ -387,6 +405,13 @@ async fn run(
     // and a screen polling this task always gets a snapshot younger than a tick.
     while !stopped(&inner) && !settled(&sender) && began.elapsed() < patience {
         sender.pump(Duration::ZERO).await;
+        // The wait is published every tick; an answer is not. A verdict needs two fields to mean
+        // what it says - the word, and the reason in `error` - and only the path below writes
+        // the reason, so publishing a settled state from here would show a bare refusal for a
+        // tick before the sentence arrives with it.
+        if settled(&sender) && !sender.is_live() {
+            break;
+        }
         publish(&inner, &mut sender);
         tokio::time::sleep(TICK).await;
     }
@@ -398,6 +423,7 @@ async fn run(
         // The wait ended without a stream, and which reason it was matters to the person holding
         // the phone: "the PC said no" is a different screen from "nobody answered".
         let state = sender.state();
+        let verdict = sender.ui_state();
         let why = match state {
             SenderState::Rejected(r) => format!("the PC refused the pairing: {}", r.as_str()),
             SenderState::Disconnected(r) => format!("the PC ended the pairing: {}", r.as_str()),
@@ -417,6 +443,7 @@ async fn run(
         } else {
             sender.forget();
             publish(&inner, &mut sender);
+            keep_verdict(&inner, verdict);
         }
         return;
     }
