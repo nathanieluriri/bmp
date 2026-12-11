@@ -20,7 +20,6 @@
 //! which is why they must never block: [`push_pcm`] only appends to a bounded
 //! queue, and status calls only read snapshots that background tasks publish.
 
-use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -36,9 +35,9 @@ use bmp_common::{
     VERSION,
 };
 use bmp_networking::{
-    build_announce, build_goodbye, build_query, hubs_from_message, parse, CAPABILITIES,
-    DiscoveredHub, EngineSink, Hub, HubConfig, HubPeer, HubStats, Sender, SenderConfig,
-    SenderState, SourceSink, UdpLink, MDNS_GROUP_V4, MDNS_PORT,
+    build_announce, build_goodbye, build_query, hubs_from_message, parse, spawn_source,
+    CAPABILITIES, DiscoveredHub, EngineSink, Hub, HubConfig, HubPeer, HubStats, SenderConfig,
+    SenderState, SourceHandle, SourceSink, SourceView, UdpLink, MDNS_GROUP_V4, MDNS_PORT,
 };
 use flutter_rust_bridge::frb;
 
@@ -1031,19 +1030,17 @@ fn found_dto(h: &DiscoveredHub) -> FoundHubDto {
 
 // ------------------------------------------------------------ source side ---
 
-/// The Android half: capture arrives as PCM, this encodes and sends it.
+/// The Android half: capture arrives as PCM, and one task owns everything it becomes.
+///
+/// This slot holds no `Sender`. Every function below is called either from a Dart poll or from
+/// an OS capture callback, and neither is allowed to end up waiting on a session that a human
+/// is holding open while they read a 6 digit code off another screen (Phase B item 1). The
+/// handle publishes what its task last saw; a copy of that is all this file ever reads, which
+/// is also why there is no cached snapshot here any more: the task publishes on its own tick,
+/// so a poll can report the age of what it shows instead of guessing.
 struct SourceRuntime {
-    sender: Arc<tokio::sync::Mutex<Sender>>,
-    queue: Arc<Mutex<VecDeque<f32>>>,
-    stop: Arc<AtomicBool>,
-    dropped_frames: Arc<AtomicU64>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    handle: SourceHandle,
     hub: String,
-    error: String,
-    /// Last snapshot that was read while the sender lock was free. `source_state`
-    /// serves this when a poll races `drive` holding the lock, so the SAS code and
-    /// state never blank out mid-handshake.
-    snap: Arc<Mutex<Option<SourceStateDto>>>,
 }
 
 fn source_slot() -> &'static Mutex<Option<SourceRuntime>> {
@@ -1051,31 +1048,14 @@ fn source_slot() -> &'static Mutex<Option<SourceRuntime>> {
     SRC.get_or_init(|| Mutex::new(None))
 }
 
-/// Queue ceiling. At 48 kHz stereo, 200 ms costs 19 200 floats; anything past
-/// ~4 s is a stalled network and the oldest audio is the wrong thing to keep.
-const QUEUE_SAMPLES: usize = STANDARD_SAMPLE_RATE as usize * 4 * STANDARD_CHANNELS as usize;
-const BLOCK_FRAMES: usize = bmp_common::FRAMES_PER_PACKET as usize;
-
-/// How long to keep a session the hub has stopped speaking about before pairing again.
+/// How long `start_source` stays in order to hand back something a screen can show.
 ///
-/// The sender can only stop *claiming* a stream: two seconds of silence turns `Live` into
-/// `Reconnecting`, which is honest but not a repair. Repairing needs the identity, which a
-/// [`Sender`] deliberately does not own, so the task that made the first handshake makes
-/// the next one.
-const REPAIR_AFTER: Duration = Duration::from_secs(6);
+/// Pairing is not awaited to completion: a hub with pairing on waits for a person, and the
+/// caller wants the code, not the verdict. The owner task publishes as soon as the handshake
+/// derives keys, so this bound only has to cover a round trip to a hub that is there.
+const HANDSHAKE_WAIT: Duration = Duration::from_millis(900);
 
-/// First gap between repair handshakes, and the ceiling that gap doubles towards.
-///
-/// A hub that is switched off for the night must not be polled every second by every phone
-/// that used to stream to it, but a phone that walks back into range should be useful soon.
-const REPAIR_GAP_FIRST: Duration = Duration::from_secs(1);
-const REPAIR_GAP_MAX: Duration = Duration::from_secs(20);
-
-/// Pair with a hub and start the sender task.
-///
-/// Pairing is deliberately *not* awaited to completion here beyond
-/// `approval_timeout_ms`: a hub with pairing on waits for a human. The state
-/// string tells the UI whether to show the SAS code and wait.
+/// Pair with a hub and start the task that owns the session.
 pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String> {
     if source_slot()
         .lock()
@@ -1101,310 +1081,106 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
     sc.prefer_opus = cfg.prefer_opus;
     sc.bitrate = cfg.bitrate.max(6_000);
     sc.approval_timeout = Duration::from_millis(cfg.approval_timeout_ms.max(200));
-    let mut sender = Sender::new(link, sc);
-
-    // No key file on this side: the label is expected to be the phone's own stored
-    // random secret (see `identity_for`), which the hub memorises as its device key.
-    // Shared with `drive`, because only the task that can re-handshake may hold it.
+    // No key file on this side: the label is expected to be the phone's own stored random
+    // secret (see `identity_for`), which the hub memorises as its device key. The identity goes
+    // to the task and nowhere else, because only the task that made the first handshake is
+    // allowed to make the next one.
     let id = Arc::new(identity_for(&cfg.identity, None));
-    let state = sender
-        .connect(&id, id.device_id(), None)
-        .await
-        .map_err(err)?;
+    let device_id = id.device_id();
     let hub_label = format!("{}:{}", cfg.hub, port);
-    let sender = Arc::new(tokio::sync::Mutex::new(sender));
-    let snap: Arc<Mutex<Option<SourceStateDto>>> = Arc::new(Mutex::new(None));
+    let handle = spawn_source(link, sc, id, device_id, None);
 
-    // Publish the numbers pairing produced before the send task starts, so the
-    // first UI poll already shows the SAS code the user has to compare.
-    let mut dto = {
-        let s = sender.lock().await;
-        state_dto(&s, &SourceRuntime {
-            sender: Arc::clone(&sender),
-            queue: Arc::new(Mutex::new(VecDeque::new())),
-            stop: Arc::new(AtomicBool::new(false)),
-            dropped_frames: Arc::new(AtomicU64::new(0)),
-            task: None,
+    // Register before waiting, so the row exists the moment the user tapped Pair and a stop
+    // during the handshake has something to stop. The slot is re-checked with the lock held:
+    // two starts that both passed the check above must not leave one session with no owner, and
+    // the loser stops the source it just made rather than overwriting the winner.
+    {
+        let mut slot = source_slot().lock().map_err(|_| "source state poisoned".to_string())?;
+        if slot.is_some() {
+            handle.stop();
+            return Err("already streaming — stop first".into());
+        }
+        *slot = Some(SourceRuntime {
+            handle,
             hub: hub_label.clone(),
-            error: String::new(),
-            snap: Arc::clone(&snap),
-        })
-    };
-    dto.running = true;
-    dto.state = state.as_str().to_string();
-    dto.queue_ms = 0;
-
-    let queue: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
-    let stop = Arc::new(AtomicBool::new(false));
-    let dropped = Arc::new(AtomicU64::new(0));
-    let task = tokio::spawn(drive(
-        Arc::clone(&sender),
-        Arc::clone(&id),
-        Arc::clone(&queue),
-        Arc::clone(&stop),
-        Arc::clone(&dropped),
-    ));
-    dto.hub = hub_label.clone();
-    // Seed the cache so the very first poll after connect() already shows the code,
-    // even if it happens to race drive() holding the sender lock.
-    if let Ok(mut c) = snap.lock() {
-        *c = Some(dto.clone());
+        });
     }
-    *source_slot().lock().map_err(|_| "source state poisoned".to_string())? = Some(SourceRuntime {
-        sender,
-        queue,
-        stop,
-        dropped_frames: dropped,
-        task: Some(task),
-        hub: hub_label,
-        error: String::new(),
-        snap,
-    });
-    Ok(dto)
+
+    // Wait only for keys, so the first answer back carries the code the person has to compare.
+    let until = tokio::time::Instant::now() + HANDSHAKE_WAIT;
+    loop {
+        let shown = snapshot_dto().map(|d| !d.sas.is_empty() || !d.error.is_empty());
+        if shown.unwrap_or(true) || tokio::time::Instant::now() >= until {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Ok(snapshot_dto().unwrap_or_default())
 }
 
-/// Pull from the capture queue at the sender's own pace.
+/// Read what the task published, or `None` if this source is gone (stopped by another thread).
 ///
-/// Pacing is anchored to the wall clock, not to a fixed sleep: every tick we hand
-/// the sender *all* the blocks the clock says are already due. Sending one block
-/// per `sleep(tick)` instead makes the cost of each send (encode + seal + UDP +
-/// lock) eat into the next block's budget, so on a phone the loop drifts behind
-/// the capture rate, the queue creeps to its ceiling, and the user hears seconds
-/// of echo plus drop-crackle (acceptance criteria 1/4/5).
-async fn drive(
-    sender: Arc<tokio::sync::Mutex<Sender>>,
-    id: Arc<Identity>,
-    queue: Arc<Mutex<VecDeque<f32>>>,
-    stop: Arc<AtomicBool>,
-    dropped: Arc<AtomicU64>,
-) {
-    let need = BLOCK_FRAMES * STANDARD_CHANNELS as usize;
-    let block_ms = bmp_common::PACKET_MS as u64;
-    let tick = Duration::from_millis(block_ms);
-    // A live passthrough must favour *now* over *complete*: once we are live, never
-    // hand the network more than a bounded amount of buffered audio, so a stall
-    // cannot leave seconds of stale sound queued behind the fresh stuff. The exact
-    // ceiling follows the hub's own playout target (see the loop), tightened when
-    // the hub pulled for low latency.
-    let clock = tokio::time::Instant::now();
-    let mut sent_blocks: u64 = 0;
-    // The repair ladder's own clock: when the sender stopped believing the stream, when we
-    // last tried to do something about it, and how long to leave between tries. All three
-    // only matter while the doubt is continuous, so a link that recovers clears them.
-    let mut doubt: Option<tokio::time::Instant> = None;
-    let mut last_try: Option<tokio::time::Instant> = None;
-    let mut gap = REPAIR_GAP_FIRST;
-    while !stop.load(Ordering::Relaxed) {
-        // How many blocks should already be on the wire if we were keeping pace.
-        let due = clock.elapsed().as_millis() as u64 / block_ms;
-        while sent_blocks < due && !stop.load(Ordering::Relaxed) {
-            let mut s = sender.lock().await;
-            if !s.is_live() {
-                // connect() may have stopped waiting before a human pressed Allow.
-                // Keep reading so a late `Ready` still puts us live instead of leaving
-                // the phone stuck on "waiting for approval" with nothing ever sent. A
-                // refusal lands in the sender's state, which is what the UI reads, so
-                // the error itself is only worth a line in the log.
-                if let Err(e) = s.wait_for_ready().await {
-                    log::info!("bmp source: the hub will not stream to us: {e}");
-                }
-                break;
-            }
-            let block = {
-                let Ok(mut q) = queue.lock() else { break };
-                // Send-ahead follows the hub's playout buffer: ~3x it, floored at
-                // 120 ms so a jittery link still has slack and capped at 250 ms
-                // (the old fixed budget) so a default hub is unchanged. A
-                // low-latency hub (buffer 40 ms) trims stale audio after a stall
-                // roughly twice as fast, pulling the tail-in latency down.
-                let lead_ms = (s.buffer_ms() as u64 * 3).clamp(120, 250);
-                let max_lead_blocks = (lead_ms / block_ms).max(1) as usize;
-                // Shed the stale head so latency stays bounded after a stall.
-                while q.len() / need > max_lead_blocks {
-                    for _ in 0..need {
-                        if q.pop_front().is_some() {
-                            dropped.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                }
-                if q.len() >= need {
-                    (0..need).map(|_| q.pop_front().unwrap_or(0.0)).collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                }
-            };
-            if block.is_empty() {
-                break;
-            }
-            let _ = s.send_pcm(&block).await;
-            sent_blocks += 1;
-        }
-        // Read the socket on every tick, live or not. A phone that only listens while
-        // it is waiting never notices the hub kicking it, refusing it or closing, and
-        // goes on believing it is streaming into a slot nobody owns. `pump` also owns
-        // the liveness ping, so a hub waiting for a human is kept warm too.
-        {
-            let mut s = sender.lock().await;
-            s.pump(Duration::ZERO).await;
-            let state = s.state();
-            // The last rung. Past `REPAIR_AFTER` with no answer there is nothing left to
-            // wait for: the session key, the stream id and the negotiated codec all died
-            // with the silence, so the only way back is a handshake and the hub decides
-            // afterwards whether that needs another press of Allow.
-            if matches!(state, SenderState::Reconnecting | SenderState::Lost) {
-                let since = doubt.unwrap_or_else(tokio::time::Instant::now);
-                doubt = Some(since);
-                let retry_now = last_try.map(|t| t.elapsed() >= gap).unwrap_or(true);
-                if since.elapsed() >= REPAIR_AFTER && retry_now {
-                    last_try = Some(tokio::time::Instant::now());
-                    s.forget();
-                    match s.connect(&id, id.device_id(), None).await {
-                        Ok(_) => {
-                            let waited = since.elapsed().as_secs();
-                            log::info!("bmp source: paired again after {waited} s of silence");
-                            doubt = None;
-                            gap = REPAIR_GAP_FIRST;
-                            // Anything captured during the outage is late by exactly the
-                            // length of the outage, so it is thrown away rather than played,
-                            // and the pace anchor restarts from now instead of catching up.
-                            if let Ok(mut q) = queue.lock() {
-                                dropped.fetch_add(q.len() as u64, Ordering::Relaxed);
-                                q.clear();
-                            }
-                            sent_blocks = clock.elapsed().as_millis() as u64 / block_ms;
-                        }
-                        Err(e) => {
-                            log::warn!("bmp source: the repair handshake failed: {e}");
-                            gap = (gap * 2).min(REPAIR_GAP_MAX);
-                        }
-                    }
-                }
-            } else {
-                doubt = None;
-                gap = REPAIR_GAP_FIRST;
-            }
-        }
-        tokio::time::sleep(tick).await;
-    }
-    let mut s = sender.lock().await;
-    let _ = s.disconnect().await;
+/// The slot lock is held for a copy only, never across an await, because a Dart poll takes it
+/// too and a held lock is exactly the thing this item is about.
+fn snapshot_dto() -> Option<SourceStateDto> {
+    let guard = source_slot().lock().ok()?;
+    let rt = guard.as_ref()?;
+    Some(state_dto(&rt.handle.snapshot(), &rt.hub))
 }
 
-/// Hand captured PCM to the encoder. Called from the Kotlin capture callback, so
-/// it must not block: it appends and, if the queue is full, drops the *oldest*
-/// audio and counts it (that counter is the UI's stutter warning).
+/// Hand captured PCM to the encoder. Called from the Kotlin capture callback, so it must not
+/// block: the task's queue appends and, once it is full, drops the *oldest* audio and counts it
+/// (that counter is the UI's stutter warning).
 #[frb(sync)]
 pub fn push_pcm(samples: Vec<f32>) -> Result<u32, String> {
     let guard = source_slot().lock().map_err(|_| "source state poisoned".to_string())?;
-    let src = guard.as_ref().ok_or("not streaming")?;
-    let mut q = src.queue.lock().map_err(|_| "queue poisoned".to_string())?;
-    for s in samples {
-        if q.len() >= QUEUE_SAMPLES {
-            q.pop_front();
-            src.dropped_frames.fetch_add(1, Ordering::Relaxed);
-        }
-        q.push_back(s);
-    }
-    Ok((q.len() as u64 * 1000
-        / STANDARD_CHANNELS as u64
-        / STANDARD_SAMPLE_RATE as u64) as u32)
+    let rt = guard.as_ref().ok_or("not streaming")?;
+    Ok(rt.handle.push_pcm(&samples))
 }
 
 #[frb(sync)]
 pub fn source_state() -> SourceStateDto {
-    let Ok(guard) = source_slot().lock() else {
-        return SourceStateDto::default();
-    };
-    let Some(src) = guard.as_ref() else {
-        return SourceStateDto::default();
-    };
-    let queue_ms = src
-        .queue
-        .lock()
-        .map(|q| {
-            q.len() as u64 * 1000 / STANDARD_CHANNELS as u64 / STANDARD_SAMPLE_RATE as u64
-        })
-        .unwrap_or(0);
-    // The sender is behind an async lock; peeking it from a sync call would block,
-    // so a poll that wins the lock refreshes the published snapshot and a poll that
-    // loses it serves the last good one (never a blank row that hides the code).
-    let snap = match src.sender.clone().try_lock() {
-        Ok(s) => {
-            let mut dto = state_dto(&s, src);
-            dto.queue_ms = queue_ms;
-            if let Ok(mut c) = src.snap.lock() {
-                *c = Some(dto.clone());
-            }
-            dto
-        }
-        Err(_) => src
-            .snap
-            .lock()
-            .ok()
-            .and_then(|c| (*c).clone())
-            .map(|mut d| {
-                d.queue_ms = queue_ms;
-                d
-            })
-            .unwrap_or_else(|| SourceStateDto {
-                running: true,
-                hub: src.hub.clone(),
-                queue_ms,
-                dropped_frames: src.dropped_frames.load(Ordering::Relaxed),
-                error: src.error.clone(),
-                ..Default::default()
-            }),
-    };
-    drop(guard);
-    snap
+    snapshot_dto().unwrap_or_default()
 }
 
-fn state_dto(s: &Sender, src: &SourceRuntime) -> SourceStateDto {
-    let st = s.stats();
+/// Flatten what the owner task published into the one row Dart reads.
+fn state_dto(view: &SourceView, hub: &str) -> SourceStateDto {
+    let st = &view.stats;
     SourceStateDto {
-        running: !matches!(s.state(), SenderState::Idle),
-        state: s.state().as_str().to_string(),
-        hub: src.hub.clone(),
+        running: !matches!(st.state, SenderState::Idle),
+        state: st.state.as_str().to_string(),
+        hub: hub.to_string(),
         fingerprint: st.hub_fingerprint.clone(),
-        sas: s.sas(),
+        sas: view.sas.clone(),
         codec: st.codec.map(|c| c.as_str().to_string()).unwrap_or_default(),
-        stream_id: s.stream_id(),
-        datagram_bytes: s.datagram_bytes() as u32,
+        stream_id: st.stream_id,
+        datagram_bytes: view.datagram_bytes,
         packets: st.packets,
         bytes: st.bytes,
         encode_us: st.encode_us,
         last_seq: st.last_seq,
-        queue_ms: 0,
-        dropped_frames: src.dropped_frames.load(Ordering::Relaxed),
-        error: src.error.clone(),
+        queue_ms: view.queue_ms as u64,
+        dropped_frames: view.dropped_frames,
+        error: view.error.clone(),
     }
 }
 
-/// Stop streaming and say goodbye so the hub's row clears at once.
+/// Stop streaming and let the task say goodbye, so the hub's row clears on its own.
+///
+/// This does not wait for the task to finish. Its socket reads are all bounded, so the goodbye
+/// is a tick away, and a person who has already been told "stopped" must not have their screen
+/// held up by a network. Dropping the handle is the backstop: it asks for the same stop.
 pub async fn stop_source() -> Result<SourceStateDto, String> {
     let taken = source_slot()
         .lock()
         .map_err(|_| "source state poisoned".to_string())?
         .take();
-    let Some(mut src) = taken else {
+    let Some(rt) = taken else {
         return Err("not streaming".into());
     };
-    src.stop.store(true, Ordering::Relaxed);
-    if let Some(t) = src.task.take() {
-        let _ = tokio::time::timeout(Duration::from_millis(500), t).await;
-    }
-    let mut out = SourceStateDto {
-        running: false,
-        state: "idle".into(),
-        hub: src.hub.clone(),
-        dropped_frames: src.dropped_frames.load(Ordering::Relaxed),
-        error: src.error.clone(),
-        ..Default::default()
-    };
-    if let Ok(s) = src.sender.try_lock() {
-        out.packets = s.stats().packets;
-        out.bytes = s.stats().bytes;
-    }
+    let mut out = state_dto(&rt.handle.snapshot(), &rt.hub);
+    out.running = false;
+    out.state = "idle".into();
+    drop(rt);
     Ok(out)
 }
-

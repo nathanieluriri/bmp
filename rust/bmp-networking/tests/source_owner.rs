@@ -1,12 +1,12 @@
 //! Phase B item 1: one task owns the phone's socket, session and queue, and the UI
 //! only ever reads what that task published.
 //!
-//! These tests are written against API that does not exist yet, and their absence is
-//! the defect: today the bridge polls a `Sender` behind a lock that the owner loop
-//! holds for as long as a human takes to press Allow, so a screen read either waits
-//! or serves a cache of unknown age. Item 1's fix is a task that publishes, so the
-//! contract being pinned here is *publish often, never block a reader, and say so
-//! when you stop*.
+//! The contract pinned here is *publish often, never block a reader, and say so when you
+//! stop*. It went in first as a red test, and the red was a compile error: there was no
+//! owner task to ask. Until `spawn_source` existed the bridge polled a `Sender` through a
+//! lock that its own loop held for as long as a human took to press Allow, so a screen
+//! read either waited on someone else's session or served a cache of unknown age, and a
+//! source the UI had stopped could keep its socket open behind the answer.
 
 use bmp_audio_engine::{AudioEngine, EngineConfig, FileSink};
 use bmp_common::{DeviceId, Health, Identity, PcmFormat};

@@ -1,18 +1,20 @@
-//! Reproductions for Phase B item 1, through the API the phone app uses today.
+//! Phase B item 1, through the API the phone app uses.
 //!
 //! There is one test here on purpose: `api.rs` keeps the source in a process-wide slot,
 //! so a second test in the same binary would fight over it. It also collects its findings
 //! instead of asserting at the first problem, because one CI run should name every lie a
 //! screen would have to live with, not only the first one.
 //!
-//! What is wrong today, in the order a person meets it. `start_source` runs
-//! `Sender::connect`, and `connect` waits out the entire `approval_timeout` for someone to
-//! press Allow, so the call that is supposed to put a pairing code on screen cannot return
-//! until a human has finished deciding. Until it does there is no source slot at all, which
-//! is why every poll during that window reports nothing. Then `stop_source` waits 500 ms for
-//! the owner task, gives up, and returns `idle` while that task is still parked in
-//! `Sender::wait_for_ready` (which never looks at a stop flag) beating the pairing: the PC
-//! goes on hearing a phone the app has already reported as stopped.
+//! The demands, in the order a person meets them. Asking to pair has to answer while the
+//! pairing is still open, because what the caller wants is the code to read off the other
+//! screen, not the verdict; every poll after that has to say the same word, show the same
+//! code, and stay quick. Cancelling has to end the task, and an ended task has to leave
+//! the PC with nothing to show and nothing to hear. Before the owner task, `start_source`
+//! ran `Sender::connect` on its own caller, which waits out the whole `approval_timeout`
+//! for a human, so there was no source slot to read during the wait; `stop_source` then
+//! waited 500 ms for a task parked in `Sender::wait_for_ready`, gave up, and returned
+//! `idle` while that task went on beating the pairing, so the PC kept hearing a phone the
+//! app had already reported stopped. Both halves were reproduced red on CI first.
 
 use bmp_audio_engine::{AudioEngine, EngineConfig, FileSink};
 use bmp_bridge::api::{self, SourceStartDto};
@@ -104,14 +106,18 @@ async fn a_phone_stopped_while_waiting_for_approval_stays_stopped() {
 
     // Phase 1: asking to pair has to answer. Spawning it rather than cancelling it is
     // deliberate: dropping `start_source` halfway through the handshake would abandon the
-    // pairing and leave phase 3 with nothing to stop.
+    // pairing and leave phase 4 with nothing to stop.
     let began = Instant::now();
     let started = tokio::spawn(api::start_source(cfg.clone()));
 
-    // Phase 2: the screen polls while a person decides, and must keep showing the wait.
+    // Phase 2: the screen polls while the pairing is open, and must never lose the row. The
+    // short settle is not a concession: a read taken before the runtime has even scheduled
+    // `start_source` is a screen polling a fraction of a second after the tap, not one that
+    // has lost the session. What this phase counts is the ~900 ms after it, which the current
+    // code cannot cover at all: `start_source` has not returned, so no source exists to read.
+    tokio::time::sleep(Duration::from_millis(5)).await;
     let mut polls = 0u32;
     let mut blank = 0u32;
-    let mut waiting = 0u32;
     let mut slowest = Duration::ZERO;
     while began.elapsed() < Duration::from_millis(900) {
         let at = Instant::now();
@@ -119,9 +125,6 @@ async fn a_phone_stopped_while_waiting_for_approval_stays_stopped() {
         slowest = slowest.max(at.elapsed());
         if s.state.is_empty() || s.state == "idle" {
             blank += 1;
-        }
-        if s.state.contains("approval") {
-            waiting += 1;
         }
         polls += 1;
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -146,20 +149,68 @@ async fn a_phone_stopped_while_waiting_for_approval_stays_stopped() {
              so the pairing code the user has to compare was not on screen"
         ));
     }
-    if waiting != polls - blank {
-        lies.push(format!(
-            "only {waiting} of {} live polls said the phone is waiting for approval",
-            polls - blank
-        ));
-    }
     if slowest >= Duration::from_millis(50) {
         lies.push(format!(
             "one screen read waited {slowest:?} for the task that owns the sender"
         ));
     }
 
-    // Phase 3: the user cancels. The app says stopped, so the PC has to stop hearing from
-    // this phone and stop holding its pairing, and has to say so quickly.
+    // Phase 3: the wait itself, once the code exists. A person spends seconds here, and the
+    // screen has to hold still through it: the same word, the same code, every read quick. No
+    // honest implementation can already be saying "waiting for approval" the millisecond it was
+    // asked, which is why this is measured from the handshake rather than from the request, and
+    // why phase 2 above only insists that the row exist.
+    let mut polls3 = 0u32;
+    let mut blank3 = 0u32;
+    let mut waiting3 = 0u32;
+    let mut coded3 = 0u32;
+    let mut slowest3 = Duration::ZERO;
+    for _ in 0..10 {
+        let at = Instant::now();
+        let s = api::source_state();
+        slowest3 = slowest3.max(at.elapsed());
+        if s.state.is_empty() || s.state == "idle" {
+            blank3 += 1;
+        }
+        if s.state.contains("approval") {
+            waiting3 += 1;
+        }
+        if s.sas.len() == 6 {
+            coded3 += 1;
+        }
+        polls3 += 1;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if blank3 > 0 {
+        lies.push(format!(
+            "the row vanished on {blank3} of {polls3} polls while a person was deciding, so the \
+             pairing code blinked out"
+        ));
+    }
+    if waiting3 != polls3 - blank3 {
+        lies.push(format!(
+            "only {waiting3} of {} polls during the wait said the phone is waiting for approval",
+            polls3 - blank3
+        ));
+    }
+    if coded3 != polls3 {
+        lies.push(format!(
+            "{} of {polls3} polls had no 6 digit code while the phone was waiting, so there was \
+             nothing to compare with the PC",
+            polls3 - coded3
+        ));
+    }
+    if slowest3 >= Duration::from_millis(50) {
+        lies.push(format!(
+            "one poll of the wait waited {slowest3:?} for the task that owns the sender"
+        ));
+    }
+
+    // Phase 4: the user cancels. First give the loop time to enter its wait for a human,
+    // which is the state a person actually cancels from. Cancelling the instant pairing
+    // returns lets the task notice the flag before it ever parks, and the test passes on a
+    // lucky schedule instead of on the behaviour it is meant to require.
+    tokio::time::sleep(Duration::from_millis(600)).await;
     let heard_before = heard(&hub, dev);
     let began_stop = Instant::now();
     let stopped = api::stop_source().await;

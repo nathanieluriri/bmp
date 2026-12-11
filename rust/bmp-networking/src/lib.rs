@@ -4,6 +4,8 @@
 //! source and the Windows hub lives here: the UDP transport, mDNS discovery, the
 //! pairing state machine, the wire codecs, and the two roles — [`Hub`] (receive
 //! side, feeds the audio engine) and [`Sender`] (send side, takes captured audio).
+//! A running source is [`SourceHandle`]: one task that owns the sender and publishes
+//! snapshots, so no screen ever has to reach into a session it does not own.
 //!
 //! Design rules, in order of how much they cost to break:
 //!
@@ -25,6 +27,7 @@ pub mod discovery;
 pub mod hub;
 pub mod pairing;
 pub mod sender;
+pub mod source;
 pub mod transport;
 
 pub use codec::{select_codec, BlockCodec, PcmS16Codec, MAX_DATAGRAM_BYTES};
@@ -38,6 +41,7 @@ pub use bmp_common::HubInfo;
 pub use hub::{EngineSink, Hub, HubConfig, HubPeer, HubStats, SourceSink};
 pub use pairing::{HubEstablished, Negotiated};
 pub use sender::{into_blocks, Sender, SenderConfig, SenderState, SenderStats, UiState};
+pub use source::{spawn_source, SourceHandle, SourceView, SOURCE_QUEUE_MS};
 pub use transport::{PeerKey, UdpLink};
 
 /// The capabilities this build advertises. PCM S16, encryption and namespaced
