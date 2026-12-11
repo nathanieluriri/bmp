@@ -128,6 +128,7 @@ struct Relay {
     mute: Arc<AtomicBool>,
     mute_up: Arc<AtomicBool>,
     saw: Arc<Mutex<Vec<Option<MsgKind>>>>,
+    sent: Arc<Mutex<Vec<Option<MsgKind>>>>,
     sock: Arc<UdpSocket>,
     phone: Arc<Mutex<Option<SocketAddr>>>,
 }
@@ -177,6 +178,18 @@ impl Relay {
             .filter(|k| **k == Some(kind))
             .count()
     }
+
+    /// How many datagrams of this kind the phone put on the wire. Recorded as the phone sends,
+    /// so it still counts when a test has blackholed the uplink: the question a probe raises is
+    /// whether the phone asked, not whether anyone bothered to answer.
+    fn sent_up(&self, kind: MsgKind) -> usize {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == Some(kind))
+            .count()
+    }
 }
 
 async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
@@ -187,15 +200,17 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
     let mute = Arc::new(AtomicBool::new(false));
     let mute_up = Arc::new(AtomicBool::new(false));
     let saw: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
+    let sent: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
     let phone: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
 
-    let (s, d, dc, m, mu, v, p) = (
+    let (s, d, dc, m, mu, v, up, p) = (
         Arc::clone(&sock),
         Arc::clone(&drop_ready),
         Arc::clone(&drop_confirm),
         Arc::clone(&mute),
         Arc::clone(&mute_up),
         Arc::clone(&saw),
+        Arc::clone(&sent),
         Arc::clone(&phone),
     );
     tokio::spawn(async move {
@@ -220,6 +235,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
                 }
             } else {
                 *p.lock().unwrap() = Some(from);
+                up.lock().unwrap().push(kind);
                 if dc.load(Ordering::Relaxed) && kind == Some(MsgKind::PairConfirm) {
                     continue;
                 }
@@ -238,6 +254,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
         mute,
         mute_up,
         saw,
+        sent,
         sock,
         phone,
     }
@@ -997,6 +1014,61 @@ async fn a_plaintext_reject_cannot_rewrite_a_sealed_farewell() {
         s.ui_state(),
         UiState::Ended(EndReason::Kicked),
         "a refusal and a farewell are different screens, and only the sealed one is evidence"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 6's remaining clause. A plaintext `Reject` is something anyone on the LAN can send, so a
+/// live phone may not act on it, but it is still word that its session was just called unknown,
+/// and holding that until the next scheduled ping is not "doubt the link" in any useful sense.
+/// What the plan asks for instead is a probe: ask the hub now, keep the claim, read the answer.
+/// Today the branch warns and drops the packet, so a phone whose hub really has forgotten it goes
+/// on pushing audio into a dead slot for up to a second before anything it sent could say so.
+#[tokio::test]
+async fn a_forged_reject_while_live_makes_the_phone_ask() {
+    let (hub, stop) = spawn("probe", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-probe"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert!(
+        s.is_live(),
+        "there has to be a session before one can be rumoured about: {:?}",
+        s.state()
+    );
+
+    // Anchor the window on a ping the phone was due to send anyway. `beat` re-arms its own timer
+    // when it sends, and a live phone pings once a second, so from that instant the next scheduled
+    // ping is a full second away: whatever the relay sees sooner was provoked by the reject rather
+    // than by the clock. Skipping this would let the test pass on timing instead of behaviour.
+    let seen = wire.sent_up(MsgKind::Keepalive);
+    let until = Instant::now() + Duration::from_secs(3);
+    while wire.sent_up(MsgKind::Keepalive) == seen && Instant::now() < until {
+        s.pump(Duration::from_millis(50)).await;
+    }
+    assert!(
+        wire.sent_up(MsgKind::Keepalive) > seen,
+        "a live phone keeps the hub warm when nothing is wrong, or silence proves nothing"
+    );
+    let before = wire.sent_up(MsgKind::Keepalive);
+
+    wire.to_phone(&reject_packet(RejectReason::NotPaired, 0)).await;
+    let until = Instant::now() + Duration::from_millis(250);
+    while Instant::now() < until {
+        s.pump(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        wire.sent_up(MsgKind::Keepalive) > before,
+        "the phone was told its session is unknown and answered with nothing: it should ask"
+    );
+    assert!(
+        s.is_live(),
+        "a probe is a question, not an answer: a byte anyone could forge must not end it: {:?}",
+        s.state()
     );
 
     stop.store(true, Ordering::Relaxed);
