@@ -154,6 +154,12 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value 'OPUS_STATIC=1'
           Add-Content -Path $env:GITHUB_ENV -Value 'LIBOPUS_LIB_DIR=C:\opus-install'
 
+      # The bridge is built by a CMake custom target inside `flutter build windows`,
+      # and MSBuild swallows cargo's output there. Building it in the open first
+      # keeps the compiler's own words in the log and warms the shared target dir.
+      - name: cargo build --release -p bmp-bridge
+        run: cargo build --release -p bmp-bridge --locked
+
       - name: flutter build windows --release
         working-directory: apps/desktop
         run: |
