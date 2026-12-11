@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `announce`, `device_dto`, `device_hex`, `digit`, `drive`, `engine_dto`, `err`, `found_dto`, `goodbye`, `has_backend_cached`, `hub_slot`, `identity_for`, `idle_hub_state`, `local_ip`, `parse_device`, `peer_dto`, `record_pump`, `refresh_has_backend`, `set_source_control`, `snapshot`, `source_slot`, `state_dto`, `store_path`, `with_hub`
+// These functions are ignored because they are not marked as `pub`: `announce`, `device_dto`, `device_hex`, `digit`, `engine_dto`, `err`, `found_dto`, `goodbye`, `has_backend_cached`, `hub_slot`, `identity_for`, `idle_hub_state`, `local_ip`, `parse_device`, `peer_dto`, `record_pump`, `refresh_has_backend`, `set_source_control`, `snapshot_dto`, `snapshot`, `source_slot`, `state_dto`, `store_path`, `with_hub`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `HubRuntime`, `SourceRuntime`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
@@ -78,23 +78,23 @@ bool backendAvailable() => RustLib.instance.api.crateApiBackendAvailable();
 Future<List<FoundHubDto>> scanHubs({required BigInt timeoutMs}) =>
     RustLib.instance.api.crateApiScanHubs(timeoutMs: timeoutMs);
 
-/// Pair with a hub and start the sender task.
-///
-/// Pairing is deliberately *not* awaited to completion here beyond
-/// `approval_timeout_ms`: a hub with pairing on waits for a human. The state
-/// string tells the UI whether to show the SAS code and wait.
+/// Pair with a hub and start the task that owns the session.
 Future<SourceStateDto> startSource({required SourceStartDto cfg}) =>
     RustLib.instance.api.crateApiStartSource(cfg: cfg);
 
-/// Hand captured PCM to the encoder. Called from the Kotlin capture callback, so
-/// it must not block: it appends and, if the queue is full, drops the *oldest*
-/// audio and counts it (that counter is the UI's stutter warning).
+/// Hand captured PCM to the encoder. Called from the Kotlin capture callback, so it must not
+/// block: the task's queue appends and, once it is full, drops the *oldest* audio and counts it
+/// (that counter is the UI's stutter warning).
 int pushPcm({required List<double> samples}) =>
     RustLib.instance.api.crateApiPushPcm(samples: samples);
 
 SourceStateDto sourceState() => RustLib.instance.api.crateApiSourceState();
 
-/// Stop streaming and say goodbye so the hub's row clears at once.
+/// Stop streaming and let the task say goodbye, so the hub's row clears on its own.
+///
+/// This does not wait for the task to finish. Its socket reads are all bounded, so the goodbye
+/// is a tick away, and a person who has already been told "stopped" must not have their screen
+/// held up by a network. Dropping the handle is the backstop: it asks for the same stop.
 Future<SourceStateDto> stopSource() =>
     RustLib.instance.api.crateApiStopSource();
 

@@ -2,9 +2,9 @@
 //! the link drifts away from the hub's, and nothing on either side notices.
 //!
 //! Every test here is written against the public API as it stands, so the failures
-//! are behavioural rather than a missing symbol. The two exceptions are deliberate and
-//! named at the test: item 7's one UI state word and item 9's one health value are new
-//! API, and their absence is the defect.
+//! are behavioural rather than a missing symbol. The exceptions are deliberate and named
+//! at the test: item 7's one UI state word, item 9's one health value and item 4's jitter
+//! figure are new API, and their absence is the defect.
 //!
 //! Each one describes what the user would have to be able to rely on: the phone may
 //! only claim what the hub has confirmed, and a pairing that is merely waiting must
@@ -16,7 +16,8 @@ use bmp_common::{
 };
 use bmp_networking::pairing::reject_packet;
 use bmp_networking::{
-    EngineSink, Hub, HubConfig, Sender, SenderConfig, SenderState, UiState, UdpLink,
+    spawn_source, EngineSink, Hub, HubConfig, Sender, SenderConfig, SenderState, SourceHandle,
+    UiState, UdpLink,
 };
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -82,6 +83,45 @@ async fn sender(hub_addr: SocketAddr, approval: Duration) -> Sender {
     Sender::new(link, cfg)
 }
 
+/// The same phone run the way an app runs it: one task owns the socket, and this side only ever
+/// reads what that task published. The repair ladder cannot live in `Sender`, because a new
+/// handshake needs the identity and the trust record, and a `Sender` deliberately holds neither.
+///
+/// `approval` is how long that task will wait for a person to press Allow, so a generous value is
+/// free here: the wait ends the moment the session is live, and these tests auto-accept. The thing
+/// that has to be short is the handshake. A repair attempt against a PC that is gone comes back on
+/// its own timeout, and a test measuring the pace of several attempts would otherwise spend its
+/// whole budget sitting inside one of them.
+async fn source(hub_addr: SocketAddr, tag: &str, approval: Duration) -> SourceHandle {
+    let link = UdpLink::bind_any(0).await.expect("bind sender");
+    let mut cfg = SenderConfig::new(hub_addr, format!("Pixel 8 {tag}"));
+    cfg.approval_timeout = approval;
+    cfg.handshake_timeout = Duration::from_millis(400);
+    spawn_source(
+        link,
+        cfg,
+        Arc::new(Identity::from_label(&format!("phone-{tag}"))),
+        DeviceId(PHONE),
+        None,
+    )
+}
+
+/// Poll a claim until it holds or the bound runs out. Sleeping with `tokio` rather than the
+/// thread is not a detail: the owner task and the hub task are the only reason anything moves
+/// here, and a blocked runtime thread would make these fail for the wrong reason.
+async fn reaches(what: impl Fn() -> bool, within: Duration) -> bool {
+    let until = Instant::now() + within;
+    loop {
+        if what() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 fn tone(ms: usize, freq: f32) -> Vec<f32> {
     let n = 48 * ms;
     (0..n * 2)
@@ -128,7 +168,13 @@ struct Relay {
     mute: Arc<AtomicBool>,
     mute_up: Arc<AtomicBool>,
     saw: Arc<Mutex<Vec<Option<MsgKind>>>>,
-    sent: Arc<Mutex<Vec<Option<MsgKind>>>>,
+    /// What the phone put on the wire, and when. The time is what makes a claim about pace
+    /// possible: a count can show that a phone asked again, only the spacing shows whether it
+    /// is backing off or hammering.
+    sent: Arc<Mutex<Vec<(Option<MsgKind>, Instant)>>>,
+    /// The newest heartbeat the relay let through, kept whole. A sniffer on the LAN gets the same
+    /// thing for nothing, and it does not need the session key to send it back.
+    kept: Arc<Mutex<Option<Vec<u8>>>>,
     sock: Arc<UdpSocket>,
     phone: Arc<Mutex<Option<SocketAddr>>>,
 }
@@ -187,8 +233,25 @@ impl Relay {
             .lock()
             .unwrap()
             .iter()
-            .filter(|k| **k == Some(kind))
+            .filter(|(k, _)| *k == Some(kind))
             .count()
+    }
+
+    /// When the phone put a datagram of this kind on the wire, oldest first.
+    fn sent_at(&self, kind: MsgKind) -> Vec<Instant> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| *k == Some(kind))
+            .map(|(_, at)| *at)
+            .collect()
+    }
+
+    /// One sealed heartbeat this hub actually sent, or `None` until it has sent one. Handing it
+    /// back to the phone later is the replay, and the replay is the case a guard has to survive.
+    fn captured_status(&self) -> Option<Vec<u8>> {
+        self.kept.lock().unwrap().clone()
     }
 }
 
@@ -200,10 +263,11 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
     let mute = Arc::new(AtomicBool::new(false));
     let mute_up = Arc::new(AtomicBool::new(false));
     let saw: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
-    let sent: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
+    let sent: Arc<Mutex<Vec<(Option<MsgKind>, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
+    let kept: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
     let phone: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
 
-    let (s, d, dc, m, mu, v, up, p) = (
+    let (s, d, dc, m, mu, v, up, k, p) = (
         Arc::clone(&sock),
         Arc::clone(&drop_ready),
         Arc::clone(&drop_confirm),
@@ -211,6 +275,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
         Arc::clone(&mute_up),
         Arc::clone(&saw),
         Arc::clone(&sent),
+        Arc::clone(&kept),
         Arc::clone(&phone),
     );
     tokio::spawn(async move {
@@ -229,13 +294,16 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
                     continue;
                 }
                 v.lock().unwrap().push(kind);
+                if kind == Some(MsgKind::Status) {
+                    *k.lock().unwrap() = Some(bytes.to_vec());
+                }
                 let to = *p.lock().unwrap();
                 if let Some(to) = to {
                     let _ = s.send_to(bytes, to).await;
                 }
             } else {
                 *p.lock().unwrap() = Some(from);
-                up.lock().unwrap().push(kind);
+                up.lock().unwrap().push((kind, Instant::now()));
                 if dc.load(Ordering::Relaxed) && kind == Some(MsgKind::PairConfirm) {
                     continue;
                 }
@@ -255,6 +323,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
         mute_up,
         saw,
         sent,
+        kept,
         sock,
         phone,
     }
@@ -1184,6 +1253,273 @@ async fn a_reject_cannot_end_a_reconnect_the_phone_is_still_trying() {
         SenderState::Reconnecting,
         "an unsigned reject ended a session the phone is still holding: {:?}",
         s.state()
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 6's clock has one more hole, and it is in the word "authentic". `apply_datagram` stamps
+/// the silence clock where a datagram opens under the session key and only afterwards asks the
+/// replay guard whether it is news. So a sealed heartbeat that was captured off the wire and sent
+/// back again refreshes a clock the hub stopped moving, and a phone whose PC has gone quiet goes on
+/// claiming a stream because of words the PC said once. Getting those bytes costs nothing: the hub
+/// heartbeats every five hundred milliseconds while the session lives, and anyone on the LAN sees
+/// them. This is the original symptom arriving through the door the last fix opened.
+#[tokio::test]
+async fn a_replayed_heartbeat_is_not_news_about_the_hub() {
+    let (hub, stop) = spawn("echo", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-echo"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert!(s.is_live(), "this test is about a session that started");
+
+    // Let the hub's own traffic run until a heartbeat has reached the phone, then pump a little
+    // longer, so the packet about to come back is certainly one the phone has already believed.
+    // An echo of something unseen would be news, and this test is about an echo that is not.
+    let until = Instant::now() + Duration::from_millis(1_500);
+    while wire.captured_status().is_none() && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    let echo = wire
+        .captured_status()
+        .expect("a live hub heartbeats the phone it is playing");
+    s.pump(Duration::from_millis(300)).await;
+
+    // The PC goes silent, in both directions. Everything the phone hears after this it heard
+    // before, and a phone that cannot tell the difference is a phone that cannot tell at all.
+    wire.set_mute(true);
+    let began = Instant::now();
+    let mut last_said = began;
+    let until = began + Duration::from_millis(4_500);
+    while s.is_live() && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+        if last_said.elapsed() >= Duration::from_millis(500) {
+            wire.to_phone(&echo).await;
+            last_said = Instant::now();
+        }
+    }
+    let took = began.elapsed();
+
+    assert!(
+        !s.is_live(),
+        "an echo kept refreshing the silence clock: the phone still says {:?} after {took:?}",
+        s.state()
+    );
+    assert_eq!(
+        s.state(),
+        SenderState::Reconnecting,
+        "the hub said this once and nothing since, only an echo: {:?}",
+        s.state()
+    );
+    assert!(
+        took < Duration::from_millis(3_500),
+        "the plan demotes after two seconds of no status; this took {took:?}"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 6's last rung, and the only clause of the whole phase that has never been tested. The plan
+/// says six seconds of silence ends in a new handshake, and that ladder cannot live in `Sender`: a
+/// handshake needs the identity and the trust record, which the owner task holds and the session
+/// deliberately does not. Every dropout test above drives a `Sender` by hand and calls `connect`
+/// again itself, which is exactly what a screen cannot do. So this runs the real task, reads only
+/// what it publishes, and asks whether the phone finds its own way back.
+#[tokio::test]
+async fn a_phone_nobody_answers_for_six_seconds_pairs_again_by_itself() {
+    let (hub, stop) = spawn("repair", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let h = source(wire.addr, "repair", Duration::from_secs(5)).await;
+
+    let lived = reaches(
+        || h.snapshot().stats.state == SenderState::Live,
+        Duration::from_secs(6),
+    )
+    .await;
+    let opened = h.snapshot();
+    assert!(
+        lived,
+        "the owner task never brought the session up on its own: {:?}",
+        opened.stats.state
+    );
+    h.push_pcm(&tone(200, 500.0));
+
+    wire.set_mute(true);
+    let began = Instant::now();
+    let doubtful = reaches(
+        || h.snapshot().stats.state == SenderState::Reconnecting,
+        Duration::from_secs(4),
+    )
+    .await;
+    let quiet = h.snapshot();
+    assert!(
+        doubtful,
+        "the ladder does not run when nobody is holding a Sender by hand: {:?}",
+        quiet.stats.state
+    );
+
+    // Counted after the outage began, so every hello below is one the task chose to send.
+    let paired = wire.sent_up(MsgKind::Hello);
+    let asked = reaches(
+        || wire.sent_up(MsgKind::Hello) > paired,
+        Duration::from_secs(11),
+    )
+    .await;
+    let at = began.elapsed();
+    let fresh = wire.sent_up(MsgKind::Hello) - paired;
+    assert!(
+        asked,
+        "after {at:?} of silence it had sent {fresh} new handshakes: the last rung never ran"
+    );
+    assert!(
+        at >= Duration::from_millis(7_000),
+        "the phone re-paired after {at:?}; the plan waits six seconds of doubt before that"
+    );
+
+    // The answer comes back on its own. Nobody presses anything, so either the attempt already
+    // in flight finishes or the next one does. Generous on purpose: by now the ladder is widening,
+    // so the attempt that succeeds is the one whose turn the backoff comes round to, and asking it
+    // to happen on schedule would only test the runner's speed.
+    wire.set_mute(false);
+    let back = reaches(
+        || h.snapshot().stats.state == SenderState::Live,
+        Duration::from_secs(12),
+    )
+    .await;
+    let after = h.snapshot();
+    h.stop();
+    stop.store(true, Ordering::Relaxed);
+    assert!(
+        back,
+        "the network returned and the phone still says {:?}: recovering was the caller's job",
+        after.stats.state
+    );
+}
+
+/// The same rung's pace, which is the half of the clause that a count cannot show. A loop that
+/// re-paired every tick would recover just as fast on a laptop and would take a phone's battery
+/// and radio with it, and a PC that is simply switched off does not deserve to be asked again
+/// every second forever. Three attempts is the smallest sample that can show a rate changing at
+/// all: two give one interval, and one interval is not a trend.
+#[tokio::test]
+async fn the_repair_ladder_widens_the_gap_between_handshakes() {
+    let (hub, stop) = spawn("widen", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let h = source(wire.addr, "widen", Duration::from_secs(5)).await;
+    let lived = reaches(
+        || h.snapshot().stats.state == SenderState::Live,
+        Duration::from_secs(6),
+    )
+    .await;
+    let opened = h.snapshot();
+    assert!(
+        lived,
+        "the owner task never brought the session up on its own: {:?}",
+        opened.stats.state
+    );
+
+    wire.set_mute(true);
+    let paired = wire.sent_up(MsgKind::Hello);
+    let began = Instant::now();
+    let mut marks: Vec<Duration> = Vec::new();
+    // Long enough for three attempts at the planned pace (about 8 s, 10 s, 14 s after the silence
+    // begins) plus room for a runner that is slower than the arithmetic.
+    let window = began + Duration::from_secs(20);
+    while marks.len() < 3 && Instant::now() < window {
+        marks = wire
+            .sent_at(MsgKind::Hello)
+            .iter()
+            .skip(paired)
+            .take(3)
+            .map(|at| at.saturating_duration_since(began))
+            .collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let total = wire.sent_up(MsgKind::Hello) - paired;
+    let span = began.elapsed();
+    let after = h.snapshot();
+    h.stop();
+    stop.store(true, Ordering::Relaxed);
+
+    assert!(
+        marks.len() >= 3,
+        "only {total} attempts by {span:?}, still saying {:?}",
+        after.stats.state
+    );
+    let first = marks[1] - marks[0];
+    let second = marks[2] - marks[1];
+    assert!(
+        second > first,
+        "the retry gap went from {first:?} to {second:?}: a lost PC asked again at a fixed rate"
+    );
+    assert!(
+        total <= 5,
+        "{total} new handshakes in {span:?} is a hammer, not a backoff"
+    );
+}
+
+/// Item 4's field that was never added. The plan lists jitter beside loss in the heartbeat, and
+/// the hub is the only end that can measure it: uneven arrival is a fact about the stream it is
+/// hearing, not about the one this phone is sending. The status carries the loss the hub counted,
+/// the depth it is holding and the age of the newest audio, and no figure at all for how regularly
+/// any of it turned up, so a phone has nothing to publish and a log has nothing to say about a link
+/// that arrives in bursts. What is promised here is smaller than a cure: the number the PC measured
+/// reaches the view a screen reads, and a PC that has not measured it is not reporting a flat link.
+#[tokio::test]
+async fn the_phone_publishes_the_jitter_the_hub_measured() {
+    let (hub, stop) = spawn("jitter", auto()).await;
+    let mut s = sender(hub.addr().expect("hub addr"), Duration::from_millis(500)).await;
+    s.connect(&Identity::from_label("phone-jitter"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    assert!(
+        s.is_live(),
+        "a hub has to be playing this phone before it can grade how: {:?}",
+        s.state()
+    );
+
+    // The first heartbeat can only be silence about this. Nothing has reached the hub twice, and
+    // "not measured" has to stay distinguishable from "measured, and even", or a phone reports a
+    // perfect link on the strength of no observation at all.
+    let until = Instant::now() + Duration::from_millis(900);
+    while s.hub_status().is_none() && Instant::now() < until {
+        s.pump(Duration::from_millis(50)).await;
+    }
+    let first = s
+        .hub_status()
+        .expect("an auto-accepting hub heartbeats inside 500 ms of a session");
+    assert_eq!(first.jitter(), None, "no audio had been sent: {first:?}");
+    assert_eq!(
+        s.stats().hub_jitter_ms,
+        None,
+        "the phone publishes what the PC said, and the PC had not looked yet"
+    );
+
+    // A normal uplink, long enough for the hub to have pairs of arrivals to compare.
+    let until = Instant::now() + Duration::from_millis(2_500);
+    while s.stats().hub_jitter_ms.is_none() && Instant::now() < until {
+        stream(&mut s, 100).await;
+        s.pump(Duration::from_millis(50)).await;
+    }
+    let st = s
+        .hub_status()
+        .expect("the hub has been heartbeating for the whole loop");
+    let said = s.stats().hub_jitter_ms;
+    assert!(
+        matches!(said, Some(ms) if ms < 1_000),
+        "loopback audio ran for 2.5 s, the hub said {st:?}, published as {said:?}"
+    );
+
+    // A session that is gone takes its measurements with it, or the next pairing inherits a figure
+    // taken against a stream nobody is sending any more.
+    s.forget();
+    assert_eq!(
+        s.stats().hub_jitter_ms,
+        None,
+        "the number outlived the session it was measured on"
     );
 
     stop.store(true, Ordering::Relaxed);

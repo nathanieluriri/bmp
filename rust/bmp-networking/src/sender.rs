@@ -230,8 +230,29 @@ pub struct SenderStats {
     pub depth_ms: u16,
     /// ms since the hub last decoded our audio, as the hub measured it.
     pub audio_age_ms: u32,
+    /// How uneven our arrivals looked at the hub, in ms, from its last heartbeat. `None` means
+    /// the PC has not measured or is a build that predates the figure, which a screen has to be
+    /// able to say, because a zero here is a claim that the link is even.
+    pub hub_jitter_ms: Option<u16>,
     /// The heartbeat's revision, so a caller can tell a new statement from a repeat.
     pub hub_rev: u32,
+}
+
+impl SenderStats {
+    /// Clear the numbers that a running session is what explains. `Sender::forget` calls this when
+    /// it drops a session, and the source handle calls it when it finds its task gone, so the two
+    /// cannot drift apart: a source nobody is running has to report the same nothing as a source
+    /// that stopped, or every reader has to learn the difference for itself.
+    pub(crate) fn end_session(&mut self) {
+        self.end_reason = EndReason::Unknown;
+        self.echo_age_us = 0;
+        self.loss_bp = 0;
+        self.depth_ms = 0;
+        self.audio_age_ms = 0;
+        self.hub_jitter_ms = None;
+        self.hub_rev = 0;
+        self.state = SenderState::Idle;
+    }
 }
 
 /// A connected (or connecting) source.
@@ -262,7 +283,8 @@ pub struct Sender {
     /// turn its own silence into a flood.
     probe_due: bool,
     /// When the hub last said something only the hub could say. Not the last datagram from its
-    /// address: a stranger can send those, and one of them can say "no".
+    /// address: a stranger can send those, and one of them can say "no". Nor the last one it
+    /// said twice, because a heartbeat is easy to copy and a copy is not news.
     last_auth: Option<Instant>,
     /// The hub's latest heartbeat, for the screens to show what the PC sees.
     status: Option<Status>,
@@ -611,6 +633,7 @@ impl Sender {
         self.stats.loss_bp = st.loss_bp;
         self.stats.depth_ms = st.depth_ms;
         self.stats.audio_age_ms = st.audio_age_ms;
+        self.stats.hub_jitter_ms = st.jitter();
         if st.echo_us > 0 {
             // Both stamps come from this one clock, so the difference needs no trust in the
             // hub's time. A wall-clock step can only make it nonsense in one direction, so
@@ -731,11 +754,10 @@ impl Sender {
             return HubMsg::Ignored;
         };
         if kind == MsgKind::Reject {
-            // Plaintext: anyone on the LAN can send this, so it is evidence and not a
-            // verdict once a session exists. A phone still waiting has nothing better
-            // to act on, so it ends the wait; a live phone asks the hub what it means and
-            // keeps its claim, because the hub it is really talking to would seal a
-            // `Goodbye` instead.
+            // Plaintext: anyone on the LAN can send this, so it is evidence and not a verdict once
+            // a session exists. A phone still waiting for a person has nothing better to act on, so
+            // it ends the wait; a phone that still holds the session key asks the hub what it means
+            // and keeps its claim, because the hub it is really talking to would seal a `Goodbye`.
             let reason = read_reject(bytes).unwrap_or(RejectReason::NotPaired);
             // And a phone that already holds the hub's sealed answer cannot have it argued
             // with. The farewell it was given outranks a byte anyone on the network could
@@ -752,14 +774,22 @@ impl Sender {
                 );
                 return HubMsg::Ignored;
             }
-            if matches!(self.stats.state, SenderState::Live) {
+            if matches!(
+                self.stats.state,
+                SenderState::Live | SenderState::Reconnecting
+            ) {
                 // Doubt is not a thing to do nothing about. Ask the hub now rather than at the
                 // next scheduled ping, because the honest reading of this byte is that the hub
                 // no longer knows this slot: if that is true, the reply is more rejects and no
                 // sealed news, and asking early is how the phone finds out sooner. Asking is all
                 // it is. The claim does not move, since a hub that means this seals a `Goodbye`.
+                // `Reconnecting` belongs here with `Live` rather than with the states that end as
+                // refused: this phone got there by doubting its own link, it still holds the key,
+                // and one sealed heartbeat is enough to put the claim back. A rumour must not be
+                // allowed to convert a dropout into a pairing refusal nobody attempted.
                 log::warn!(
-                    "bmp source: an unauthenticated reject arrived while live, asking the hub"
+                    "bmp source: an unauthenticated reject arrived while {}, asking the hub",
+                    self.stats.state.as_str()
                 );
                 self.probe_due = true;
                 return HubMsg::Ignored;
@@ -776,13 +806,6 @@ impl Sender {
         let Ok((hdr, payload)) = opened else {
             return HubMsg::Ignored;
         };
-        // It opened, so whoever sent it holds the session key: the only proof this end has that
-        // the PC is still the PC, and so the only thing the silence ladder may measure. A
-        // plaintext `Reject` from the same address proves nothing of the kind, and a hub which has
-        // forgotten this slot does not go quiet, it refuses every audio packet. Counting those as
-        // news let a phone claim a stream forever while being turned away on every send. A stale
-        // open still counts, since a replay is made by the real hub or by nobody.
-        self.last_auth = Some(Instant::now());
         // And the kind inside is the real one, because the seal covers the header.
         let Ok(inner) = MsgKind::from_u8(hdr.kind) else {
             return HubMsg::Ignored;
@@ -792,6 +815,17 @@ impl Sender {
             log::debug!("bmp source: dropping a stale sealed {inner:?}");
             return HubMsg::Ignored;
         }
+        // Sealed *and* new. That is the only proof this end has that the PC is still the PC, and
+        // so the only thing the silence ladder may measure. A plaintext `Reject` from the same
+        // address proves nothing of the kind, and a hub which has forgotten this slot does not go
+        // quiet, it refuses every audio packet: counting those as news let a phone claim a stream
+        // forever while being turned away on every send. Being new is the other half of the same
+        // sentence, since the hub seals a heartbeat every 500 ms for the life of a session, so
+        // anyone watching the wire holds genuine sealed traffic and needs no key to hand one back.
+        // 1de325d is what counting an echo twice does, and the answer is the symptom this field
+        // exists to catch. A sealed kind this build cannot name no longer counts either, which
+        // costs nothing: a hub that is alive seals a `Status` twice a second whatever else it says.
+        self.last_auth = Some(Instant::now());
         match inner {
             MsgKind::Ready => match Ready::read(&mut Reader::new(&payload)) {
                 Ok(r) => HubMsg::Ready(r),
@@ -992,13 +1026,7 @@ impl Sender {
         self.status = None;
         self.health.reset();
         self.last_grade = None;
-        self.stats.end_reason = EndReason::Unknown;
-        self.stats.echo_age_us = 0;
-        self.stats.loss_bp = 0;
-        self.stats.depth_ms = 0;
-        self.stats.audio_age_ms = 0;
-        self.stats.hub_rev = 0;
-        self.stats.state = SenderState::Idle;
+        self.stats.end_session();
     }
 
     /// Bytes one datagram will carry for the negotiated codec, for the bandwidth

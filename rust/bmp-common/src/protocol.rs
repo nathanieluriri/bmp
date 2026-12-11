@@ -13,7 +13,7 @@
 //! bytes so a corrupted sequence number is detected *before* an expensive AEAD
 //! attempt, and so late/duplicate detection stays trustworthy.
 
-use crate::constants::{MAGIC, PROTOCOL_VERSION};
+use crate::constants::{MAGIC, PROTOCOL_VERSION, SOURCE_STALE_MS};
 use crate::error::{BmpError, BmpResult};
 use crate::health::Health;
 use serde::{Deserialize, Serialize};
@@ -487,6 +487,81 @@ impl Stats {
     }
 }
 
+/// How uneven a peer's arrivals looked, in the RFC 3550 sense: the wander in the spacing
+/// between packets, not how long the trip took.
+///
+/// Only the end that is hearing a stream can measure this, and only about that stream. The
+/// sender knows when it spoke and nothing about how its datagrams landed, which is why the
+/// figure travels in a [`Status`] rather than being guessed at the far end.
+///
+/// The estimate compares *spacing against spacing* instead of comparing either clock with the
+/// other. That is the whole reason a link with a constant half-second trip, or a peer whose wall
+/// clock is a day off, reports zero here: neither the sender's time base nor the receiver's is
+/// trusted, only the change in the gap between two consecutive arrivals.
+///
+/// A name worth separating: `bmp-audio-engine`'s `jitter` module is the playout buffer that
+/// absorbs this effect. This is the measurement, not the cure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JitterEstimator {
+    last_spoken: Option<u64>,
+    last_arrived: Option<u64>,
+    /// Microseconds, smoothed over about sixteen arrivals.
+    us: u64,
+    /// Whether at least one pair has been compared. One arrival has no spacing to measure, and
+    /// reporting zero for it would claim an even link on the strength of nothing at all.
+    compared: bool,
+}
+
+/// The estimator's time constant: each arrival pulls the figure one sixteenth of the way toward
+/// itself, so one late packet moves it visibly and a return to rhythm settles it again.
+const JITTER_SMOOTH: i64 = 16;
+
+/// A spacing comparison further apart than this, in microseconds, is not arrival wander. The bar
+/// is the hub's own staleness bar: past it the stream has already stopped being live, and no
+/// network turns a ten millisecond cadence into seconds of wander while it is running.
+const JITTER_SAMPLE_MAX: i64 = (SOURCE_STALE_MS * 1_000) as i64;
+
+impl JitterEstimator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record one arrival: `spoken_us` is the sender's own stamp on the packet, `arrived_us`
+    /// this host's monotonic clock at the moment it opened. The two are never compared with each
+    /// other, so they need no shared epoch and no agreement about the time of day.
+    ///
+    /// The sender's stamp is its wall clock, so a step on that phone spoils one spacing rather
+    /// than the whole figure, and a sample beyond [`SOURCE_STALE_MS`] is dropped as the clock
+    /// event it is instead of being averaged in.
+    pub fn observe(&mut self, spoken_us: u64, arrived_us: u64) {
+        if let (Some(spoken), Some(arrived)) = (self.last_spoken, self.last_arrived) {
+            // Both spacings saturate rather than wrap. A retransmit or a reordered packet can
+            // arrive beside a stamp that has moved the other way, and a wrapped difference is a
+            // nonsense sample of a size that would take seconds of good traffic to smooth out.
+            let d_spoken = spoken_us.saturating_sub(spoken) as i64;
+            let d_arrived = arrived_us.saturating_sub(arrived) as i64;
+            let delta = (d_arrived - d_spoken).abs();
+            if delta <= JITTER_SAMPLE_MAX {
+                let j = self.us as i64;
+                self.us = (j + (delta - j) / JITTER_SMOOTH).max(0) as u64;
+                self.compared = true;
+            }
+        }
+        self.last_spoken = Some(spoken_us);
+        self.last_arrived = Some(arrived_us);
+    }
+
+    /// Microseconds, once two arrivals have been compared. `None` means nobody has measured,
+    /// which a screen has to be able to tell apart from a flat link.
+    pub fn us(&self) -> Option<u64> {
+        if self.compared {
+            Some(self.us)
+        } else {
+            None
+        }
+    }
+}
+
 /// Hub -> source heartbeat: what the PC can actually see, sealed under the session key.
 ///
 /// A `Ready` is a promise about the instant it was sent. Everything after it is invisible
@@ -494,7 +569,7 @@ impl Stats {
 /// this source, that audio stopped arriving. Without it the phone can only report the age
 /// of the last datagram it happened to receive, which is how a stream the PC stopped
 /// playing comes to show as connected on the phone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
     /// Moves only when a fact the phone must not miss moved, so a heartbeat can be told
     /// apart from news.
@@ -519,6 +594,29 @@ pub struct Status {
     /// The hub's grade for this stream, as a [`Health`] wire byte. Both ends share the one
     /// enum, so a phone never has to invent a second vocabulary for what the PC reported.
     pub health: u8,
+    /// How uneven this source's arrivals looked at the hub, in ms, or [`JITTER_UNMEASURED`].
+    ///
+    /// Last field on purpose. A heartbeat from a build that predates it simply stops two bytes
+    /// short, and [`Status::read`] takes that as no figure rather than as an error, so a new
+    /// phone still believes an old PC about everything the old PC knows.
+    pub jitter_ms: u16,
+}
+
+impl Default for Status {
+    /// A status nobody filled in claims nothing, and that includes a link with no jitter.
+    /// Deriving this would put a zero in the one field where zero is an answer.
+    fn default() -> Self {
+        Status {
+            rev: 0,
+            flags: 0,
+            audio_age_ms: 0,
+            loss_bp: 0,
+            depth_ms: 0,
+            echo_us: 0,
+            health: Health::Offline.to_wire(),
+            jitter_ms: JITTER_UNMEASURED,
+        }
+    }
 }
 
 /// Bits in [`Status::flags`].
@@ -528,6 +626,11 @@ pub const STATUS_MUTED: u16 = 1 << 2;
 pub const STATUS_PAUSED: u16 = 1 << 3;
 pub const STATUS_AUDIO_RECENT: u16 = 1 << 4;
 
+/// The value of [`Status::jitter_ms`] when the hub has not measured this stream's arrivals.
+/// Zero is a measurement that came out even, and a phone that cannot tell the two apart
+/// reports a perfect link on the strength of nobody having looked.
+pub const JITTER_UNMEASURED: u16 = u16::MAX;
+
 impl Status {
     pub fn write(&self, w: &mut Writer) {
         w.u32(self.rev)
@@ -536,7 +639,8 @@ impl Status {
             .u16(self.loss_bp)
             .u16(self.depth_ms)
             .u64(self.echo_us)
-            .u8(self.health);
+            .u8(self.health)
+            .u16(self.jitter_ms);
     }
 
     pub fn read(r: &mut Reader) -> BmpResult<Self> {
@@ -548,6 +652,12 @@ impl Status {
             depth_ms: r.u16()?,
             echo_us: r.u64()?,
             health: r.u8()?,
+            // Tolerant, and only this last field is. Everything above has already been read
+            // successfully, so the one way this can be missing is a heartbeat from a hub that
+            // predates the measurement. Turning that into an error would discard the whole
+            // status with it: the flags, the revision, and the heartbeat the phone's silence
+            // ladder counts, all because the PC was honest about not having measured.
+            jitter_ms: r.u16().unwrap_or(JITTER_UNMEASURED),
         })
     }
 
@@ -571,6 +681,15 @@ impl Status {
     /// else is not a grade, and guessing would put a word on a screen that nobody measured.
     pub fn grade(&self) -> Option<Health> {
         Health::from_wire(self.health)
+    }
+
+    /// The reported arrival unevenness in ms, if this heartbeat carried one.
+    pub fn jitter(&self) -> Option<u16> {
+        if self.jitter_ms == JITTER_UNMEASURED {
+            None
+        } else {
+            Some(self.jitter_ms)
+        }
     }
 }
 
@@ -887,11 +1006,12 @@ mod tests {
             depth_ms: 40,
             echo_us: 4_000_000,
             health: Health::Good.to_wire(),
+            jitter_ms: 12,
         };
         let mut w = Writer::new();
         s.write(&mut w);
         let body = w.finish();
-        assert_eq!(body.len(), 4 + 2 + 4 + 2 + 2 + 8 + 1);
+        assert_eq!(body.len(), 4 + 2 + 4 + 2 + 2 + 8 + 1 + 2);
         assert_eq!(Status::read(&mut Reader::new(&body)).unwrap(), s);
 
         assert_eq!(MsgKind::Status as u8, 10);
