@@ -346,16 +346,6 @@ impl Sender {
         &self.stats
     }
 
-    /// The hub's newest sealed heartbeat, if one has arrived under this session key.
-    ///
-    /// `SenderStats` keeps copies of the figures inside it for a caller that wants one number, and
-    /// this is the same statement whole. What a screen has to be able to ask is whether the PC has
-    /// said anything about this stream at all, which four separate zeroes cannot answer: a hub that
-    /// has counted no loss and a hub that has never looked both arrive as `0`. Item 9.
-    pub fn hub_status(&self) -> Option<Status> {
-        self.status
-    }
-
     pub fn hub(&self) -> SocketAddr {
         self.cfg.hub
     }
@@ -395,6 +385,11 @@ impl Sender {
 
     /// The hub's latest heartbeat, once one has arrived. `None` means the PC has said
     /// nothing about this session since the handshake, which is itself the answer.
+    ///
+    /// Item 9 reads the figures through this rather than through the four copies `SenderStats`
+    /// keeps: a screen has to be able to ask whether the PC said anything at all, which four
+    /// separate zeroes cannot answer, since a hub that counted no loss and a hub that never
+    /// looked both arrive as `0`.
     pub fn hub_status(&self) -> Option<Status> {
         self.status
     }
