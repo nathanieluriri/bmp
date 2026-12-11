@@ -306,6 +306,70 @@ async fn a_phone_waiting_for_approval_keeps_its_slot_and_survives_a_late_allow()
     stop.store(true, Ordering::Relaxed);
 }
 
+/// Item 3 and item 5, the half nobody presses anything for. A phone that is waiting keeps
+/// its slot warm by pinging, which is what item 3 asked for, and the hub's approval row
+/// separately runs out at `pending_ttl`. Today only the row goes: the session is left
+/// holding an engine source, and the phone goes on reporting "waiting for approval" with
+/// its 6 digit code for a pairing the PC has already forgotten. The pairing has to end on
+/// both screens, and the phone has to be told which clock beat it.
+#[tokio::test]
+async fn a_pairing_nobody_answers_expires_on_both_screens() {
+    let cfg = HubConfig {
+        require_pairing: true,
+        // The real clock is 60 s; the only thing being tested is that the row and the
+        // session end together, so a short one is honest here. `startup_grace` stays at
+        // its default 20 s, which this phone's 250 ms pings comfortably beat: the
+        // expiring pairing is the subject, not a phone that went silent.
+        pending_ttl: Duration::from_millis(400),
+        ..HubConfig::loopback(0)
+    };
+    let (hub, stop) = spawn("expire", cfg).await;
+    let mut s = sender(hub.addr().expect("hub addr"), Duration::from_millis(300)).await;
+    s.connect(&Identity::from_label("phone-expire"), DeviceId(PHONE), None)
+        .await
+        .expect("handshake");
+    assert_eq!(s.state(), SenderState::AwaitingHub);
+    assert_eq!(hub.stats().pending_pairings, 1, "the PC is offering this pairing");
+    assert_eq!(hub.stats().peers, 1, "and it holds a slot for it");
+
+    // The human never answers. This is what the phone's own loop does meanwhile.
+    let until = Instant::now() + Duration::from_millis(1_200);
+    while Instant::now() < until && !matches!(s.state(), SenderState::Disconnected(_)) {
+        s.pump(Duration::from_millis(100)).await;
+    }
+
+    assert_eq!(
+        hub.stats().pending_pairings, 0,
+        "the PC's own pairing clock must run out on an unanswered request"
+    );
+    assert!(
+        matches!(s.state(), SenderState::Disconnected(EndReason::Expired)),
+        "the PC forgot this pairing and told the phone nothing: state {:?}, rows {}, slots {}",
+        s.state(),
+        hub.pending().len(),
+        hub.stats().peers
+    );
+    assert_eq!(
+        s.ui_state(),
+        UiState::Ended(EndReason::Expired),
+        "an expired pairing has to read as finished, not as a link that might come back"
+    );
+    assert!(
+        !s.ui_state().shows_pairing_code(),
+        "the PC cannot allow this pairing any more, and the code is still on the screen"
+    );
+    assert_eq!(
+        hub.stats().peers, 0,
+        "a pairing nobody answered is still squatting on a source slot"
+    );
+    assert!(
+        s.send_pcm(&tone(10, 440.0)).await.is_err(),
+        "a phone cannot promise audio for a pairing that expired"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
 /// B3. `Ready` is one UDP datagram. If it is lost, the pairing is stranded unless
 /// the phone asks again and the hub answers a repeat confirmation.
 #[tokio::test]
