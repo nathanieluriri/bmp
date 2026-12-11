@@ -398,7 +398,8 @@ class _SourceViewState extends State<SourceView> {
     if (phase != BmpPhase.idle && phase != BmpPhase.searching && hub.isNotEmpty) {
       return _nameFor(hub);
     }
-    return _asked.isEmpty ? null : _asked;
+    final asked = _asked;
+    return (asked == null || asked.isEmpty) ? null : asked;
   }
 
   String _codecLabelOf(SourceStateDto st) {
