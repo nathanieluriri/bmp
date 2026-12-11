@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "local.bmp" "\0"
-            VALUE "FileDescription", "bmp_desktop" "\0"
+            VALUE "FileDescription", "BMP hub for Windows" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "bmp_desktop" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 local.bmp. All rights reserved." "\0"
             VALUE "OriginalFilename", "bmp_desktop.exe" "\0"
-            VALUE "ProductName", "bmp_desktop" "\0"
+            VALUE "ProductName", "BMP" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
