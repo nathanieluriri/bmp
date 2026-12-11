@@ -617,6 +617,14 @@ impl Sender {
                 log::info!("bmp source: the hub is answering again");
                 self.stats.state = SenderState::Live;
             }
+            // The same correction for a pairing that was only waiting when the link dropped.
+            // Without this arm the silence ladder would be a trap: the phone demotes itself
+            // at 2 s and the one route back out demands approval, so a PC that comes back has
+            // to be paired a second time for a dropout nobody caused.
+            (SenderState::Reconnecting | SenderState::Lost, false) => {
+                log::info!("bmp source: the hub is answering again, still waiting on a person");
+                self.stats.state = SenderState::AwaitingHub;
+            }
             // It says it is not playing us, so we may not keep claiming that it is. Not
             // `Live` from a heartbeat either: only a `Ready` carries the stream id and the
             // codec the encoder needs, and the repeat confirm brings that back.
@@ -629,7 +637,8 @@ impl Sender {
         self.grade_link(true);
     }
 
-    /// Stop claiming a stream the hub has stopped confirming.
+    /// Stop claiming a stream the hub has stopped confirming, and stop claiming a wait
+    /// for a hub that is not there to approve anything.
     ///
     /// Only a hub that *promised* heartbeats can be missed when it goes quiet. A PC that
     /// never promised any says nothing at all while a session runs, and calling that a
@@ -649,10 +658,21 @@ impl Sender {
             Some(t) => t.elapsed(),
             None => return,
         };
-        if age < HUB_SILENT || !matches!(self.stats.state, SenderState::Live) {
+        if age < HUB_SILENT {
             return;
         }
-        log::info!("bmp source: nothing from the hub for {age:?}; not claiming a stream");
+        // A waiting phone needs the ladder just as much as a live one, and has no other way
+        // out of it: nothing else ends a wait. `connect` hands back the state it timed out
+        // on and `wait_for_ready` reports `false`, so a PC that was closed or rebooted while
+        // a person was deciding used to leave this phone printing "waiting for approval"
+        // with a pairing code for a machine that no longer exists. The promise check above
+        // is what makes the silence evidence rather than an absence of news.
+        let claim = match self.stats.state {
+            SenderState::Live => "a stream",
+            SenderState::AwaitingHub => "a wait someone is about to answer",
+            _ => return,
+        };
+        log::info!("bmp source: nothing from the hub for {age:?}; not claiming {claim}");
         self.stats.state = SenderState::Reconnecting;
     }
 
