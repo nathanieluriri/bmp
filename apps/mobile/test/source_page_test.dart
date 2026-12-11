@@ -92,11 +92,12 @@ Future<Harness> mountSource(
       pollInterval: const Duration(minutes: 5))
     ..startPolling();
   addTearDown(source.dispose);
-  await tester.binding.setSurfaceSize(const Size(1000, 2200));
+  // A phone-sized stage, which is the size these screens were drawn for. The old
+  // page was a single column that tolerated a 1000-wide canvas; the shell centres
+  // and constrains, so a tap has to land where a hand would reach.
+  await tester.binding.setSurfaceSize(const Size(400, 880));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(MaterialApp(
-    // Motion is pinned the way the design tests pin it: a press spring that is
-    // still moving shifts a control between the finder and the hit test.
     home: BmpMotion.pinned(
       scale: BmpMotion.off,
       child: SourceView(
@@ -130,10 +131,15 @@ Uint8List block(int samples, int value) {
 }
 
 /// Brings a control into view and taps it, which is what a hand does. The live
-/// screen is taller than the test surface, so its button has to be scrolled to
-/// before the pointer lands on it.
+/// screen is taller than a phone, so its button has to be scrolled to, and both
+/// the scroll and a button's spring are animated: the pointer has to land where
+/// the control ended up, not where it started.
 Future<void> tapKey(WidgetTester tester, String key) async {
   final finder = find.byKey(Key(key));
+  await tester.ensureVisible(finder);
+  for (var i = 0; i < 20; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
   await tester.ensureVisible(finder);
   await settle(tester);
   await tester.tap(finder);
@@ -157,7 +163,7 @@ void main() {
     final log = CaptureLog()..install(tester.binding);
     await mountSource(tester, state: fakeSourceState(running: false, state: 'idle'));
 
-    await tester.tap(find.byKey(const Key('browse')));
+    await tapKey(tester, 'browse');
     await settle(tester);
 
     expect(log.methods, contains('multicast:true'));
@@ -172,9 +178,9 @@ void main() {
     final h = await mountSource(
         tester, state: fakeSourceState(running: false, state: 'idle'));
 
-    await tester.tap(find.byKey(const Key('browse')));
+    await tapKey(tester, 'browse');
     await settle(tester);
-    await tester.tap(find.byKey(const Key('hub-192.168.1.10:48090')));
+    await tapKey(tester, 'hub-192.168.1.10:48090');
     await settle(tester);
 
     expect(h.backend.calls, contains('startSource:192.168.1.10:48090'));
@@ -198,8 +204,9 @@ void main() {
     final h = await mountSource(
         tester, state: fakeSourceState(running: false, state: 'idle'));
 
+    await tapKey(tester, 'address');
     await tester.enterText(find.byKey(const Key('address')), '10.0.0.5:48091');
-    await tester.tap(find.byKey(const Key('connect-typed')));
+    await tapKey(tester, 'connect-typed');
     await settle(tester);
 
     expect(h.backend.calls, contains('startSource:10.0.0.5:48091'));
@@ -211,7 +218,7 @@ void main() {
     final h = await mountSource(
         tester, state: fakeSourceState(running: false, state: 'idle'));
 
-    await tester.tap(find.byKey(const Key('connect-typed')));
+    await tapKey(tester, 'connect-typed');
     await settle(tester);
 
     expect(find.text('Type an address, or find the PC first.'), findsOneWidget);
@@ -265,7 +272,7 @@ void main() {
 
     await tapKey(tester, 'grant');
     await settle(tester);
-    await tester.tap(find.byKey(const Key('disconnect')));
+    await tapKey(tester, 'disconnect');
     await settle(tester);
 
     expect(log.methods, contains('stop'));
