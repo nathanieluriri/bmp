@@ -262,7 +262,8 @@ pub struct Sender {
     /// turn its own silence into a flood.
     probe_due: bool,
     /// When the hub last said something only the hub could say. Not the last datagram from its
-    /// address: a stranger can send those, and one of them can say "no".
+    /// address: a stranger can send those, and one of them can say "no". Nor the last one it
+    /// said twice, because a heartbeat is easy to copy and a copy is not news.
     last_auth: Option<Instant>,
     /// The hub's latest heartbeat, for the screens to show what the PC sees.
     status: Option<Status>,
@@ -783,13 +784,6 @@ impl Sender {
         let Ok((hdr, payload)) = opened else {
             return HubMsg::Ignored;
         };
-        // It opened, so whoever sent it holds the session key: the only proof this end has that
-        // the PC is still the PC, and so the only thing the silence ladder may measure. A
-        // plaintext `Reject` from the same address proves nothing of the kind, and a hub which has
-        // forgotten this slot does not go quiet, it refuses every audio packet. Counting those as
-        // news let a phone claim a stream forever while being turned away on every send. A stale
-        // open still counts, since a replay is made by the real hub or by nobody.
-        self.last_auth = Some(Instant::now());
         // And the kind inside is the real one, because the seal covers the header.
         let Ok(inner) = MsgKind::from_u8(hdr.kind) else {
             return HubMsg::Ignored;
@@ -799,6 +793,17 @@ impl Sender {
             log::debug!("bmp source: dropping a stale sealed {inner:?}");
             return HubMsg::Ignored;
         }
+        // Sealed *and* new. That is the only proof this end has that the PC is still the PC, and
+        // so the only thing the silence ladder may measure. A plaintext `Reject` from the same
+        // address proves nothing of the kind, and a hub which has forgotten this slot does not go
+        // quiet, it refuses every audio packet: counting those as news let a phone claim a stream
+        // forever while being turned away on every send. Being new is the other half of the same
+        // sentence, since the hub seals a heartbeat every 500 ms for the life of a session, so
+        // anyone watching the wire holds genuine sealed traffic and needs no key to hand one back.
+        // 1de325d is what counting an echo twice does, and the answer is the symptom this field
+        // exists to catch. A sealed kind this build cannot name no longer counts either, which
+        // costs nothing: a hub that is alive seals a `Status` twice a second whatever else it says.
+        self.last_auth = Some(Instant::now());
         match inner {
             MsgKind::Ready => match Ready::read(&mut Reader::new(&payload)) {
                 Ok(r) => HubMsg::Ready(r),
