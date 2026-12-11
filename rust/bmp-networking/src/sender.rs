@@ -730,8 +730,19 @@ impl Sender {
             // doubt the link and keep reading, because the hub it is really talking to
             // would seal a `Goodbye` instead.
             let reason = read_reject(bytes).unwrap_or(RejectReason::NotPaired);
-            if self.is_live() {
-                log::warn!("bmp source: an unauthenticated reject arrived while live");
+            // And a phone that already holds the hub's sealed answer cannot have it argued
+            // with. The farewell it was given outranks a byte anyone on the network could
+            // send, which is the same rule the `Goodbye` branch applies to a refusal that
+            // arrives after it. Only a new handshake may change the screen from here, and
+            // that begins by moving the state out of `Disconnected`.
+            if matches!(
+                self.stats.state,
+                SenderState::Live | SenderState::Disconnected(_) | SenderState::Rejected(_)
+            ) {
+                log::warn!(
+                    "bmp source: an unauthenticated reject arrived while {}",
+                    self.stats.state.as_str()
+                );
                 return HubMsg::Ignored;
             }
             self.stats.state = SenderState::Rejected(reason);
