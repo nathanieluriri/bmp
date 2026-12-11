@@ -366,7 +366,7 @@ async fn stopping_a_waiting_phone_ends_the_task_and_clears_the_pc() {
          on the phone decides to stream"
     );
     assert!(
-        row.map(|p| p.audio_packets == 0).unwrap_or(true),
+        row.as_ref().map(|p| p.audio_packets == 0).unwrap_or(true),
         "a stopped phone handed the PC {} audio packets after Allow",
         row.map(|p| p.audio_packets).unwrap_or(0)
     );
