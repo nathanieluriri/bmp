@@ -129,6 +129,9 @@ struct Relay {
     mute_up: Arc<AtomicBool>,
     saw: Arc<Mutex<Vec<Option<MsgKind>>>>,
     sent: Arc<Mutex<Vec<Option<MsgKind>>>>,
+    /// The newest heartbeat the relay let through, kept whole. A sniffer on the LAN gets the same
+    /// thing for nothing, and it does not need the session key to send it back.
+    kept: Arc<Mutex<Option<Vec<u8>>>>,
     sock: Arc<UdpSocket>,
     phone: Arc<Mutex<Option<SocketAddr>>>,
 }
@@ -190,6 +193,12 @@ impl Relay {
             .filter(|k| **k == Some(kind))
             .count()
     }
+
+    /// One sealed heartbeat this hub actually sent, or `None` until it has sent one. Handing it
+    /// back to the phone later is the replay, and the replay is the case a guard has to survive.
+    fn captured_status(&self) -> Option<Vec<u8>> {
+        self.kept.lock().unwrap().clone()
+    }
 }
 
 async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
@@ -201,9 +210,10 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
     let mute_up = Arc::new(AtomicBool::new(false));
     let saw: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
     let sent: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
+    let kept: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
     let phone: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
 
-    let (s, d, dc, m, mu, v, up, p) = (
+    let (s, d, dc, m, mu, v, up, k, p) = (
         Arc::clone(&sock),
         Arc::clone(&drop_ready),
         Arc::clone(&drop_confirm),
@@ -211,6 +221,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
         Arc::clone(&mute_up),
         Arc::clone(&saw),
         Arc::clone(&sent),
+        Arc::clone(&kept),
         Arc::clone(&phone),
     );
     tokio::spawn(async move {
@@ -229,6 +240,9 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
                     continue;
                 }
                 v.lock().unwrap().push(kind);
+                if kind == Some(MsgKind::Status) {
+                    *k.lock().unwrap() = Some(bytes.to_vec());
+                }
                 let to = *p.lock().unwrap();
                 if let Some(to) = to {
                     let _ = s.send_to(bytes, to).await;
@@ -255,6 +269,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
         mute_up,
         saw,
         sent,
+        kept,
         sock,
         phone,
     }
@@ -1184,6 +1199,70 @@ async fn a_reject_cannot_end_a_reconnect_the_phone_is_still_trying() {
         SenderState::Reconnecting,
         "an unsigned reject ended a session the phone is still holding: {:?}",
         s.state()
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 6's clock has one more hole, and it is in the word "authentic". `apply_datagram` stamps
+/// the silence clock where a datagram opens under the session key and only afterwards asks the
+/// replay guard whether it is news. So a sealed heartbeat that was captured off the wire and sent
+/// back again refreshes a clock the hub stopped moving, and a phone whose PC has gone quiet goes on
+/// claiming a stream because of words the PC said once. Getting those bytes costs nothing: the hub
+/// heartbeats every five hundred milliseconds while the session lives, and anyone on the LAN sees
+/// them. This is the original symptom arriving through the door the last fix opened.
+#[tokio::test]
+async fn a_replayed_heartbeat_is_not_news_about_the_hub() {
+    let (hub, stop) = spawn("echo", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-echo"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert!(s.is_live(), "this test is about a session that started");
+
+    // Let the hub's own traffic run until a heartbeat has reached the phone, then pump a little
+    // longer, so the packet about to come back is certainly one the phone has already believed.
+    // An echo of something unseen would be news, and this test is about an echo that is not.
+    let until = Instant::now() + Duration::from_millis(1_500);
+    while wire.captured_status().is_none() && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    let echo = wire
+        .captured_status()
+        .expect("a live hub heartbeats the phone it is playing");
+    s.pump(Duration::from_millis(300)).await;
+
+    // The PC goes silent, in both directions. Everything the phone hears after this it heard
+    // before, and a phone that cannot tell the difference is a phone that cannot tell at all.
+    wire.set_mute(true);
+    let began = Instant::now();
+    let mut last_said = began;
+    let until = began + Duration::from_millis(4_500);
+    while s.is_live() && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+        if last_said.elapsed() >= Duration::from_millis(500) {
+            wire.to_phone(&echo).await;
+            last_said = Instant::now();
+        }
+    }
+    let took = began.elapsed();
+
+    assert!(
+        !s.is_live(),
+        "an echo kept refreshing the silence clock: the phone still says {:?} after {took:?}",
+        s.state()
+    );
+    assert_eq!(
+        s.state(),
+        SenderState::Reconnecting,
+        "the hub said this once and nothing since, only an echo: {:?}",
+        s.state()
+    );
+    assert!(
+        took < Duration::from_millis(3_500),
+        "the plan demotes after two seconds of no status; this took {took:?}"
     );
 
     stop.store(true, Ordering::Relaxed);
