@@ -25,6 +25,11 @@ it today so whoever picks it up knows where to switch the control back on.
 - Phone `features.pairedList`: the remembered PC and its paired list need app storage that this build does not have.
 - Phone `features.reset`: a full reset needs the same storage plus a key-file wipe (ask 7).
 
+## Figures the hub reports that no screen prints yet
+
+- The phone's Advanced counters do not show the hub's `loss_bp` for this uplink; the phone cannot see its own downlink loss, so the figure would have to come back over the control channel.
+- `audio_age_ms` and `jitter_ms` stay off the PC row. The row prints the grade the hub sealed from them (`health`); raw inputs belong on a diagnostics pane nobody has designed.
+
 ## Known gaps carried from INTEGRATION.md section 9
 
 - `BmpOutputDevice.kind` chooses its icon by matching the device name, so an unusually named endpoint gets the generic speaker glyph.

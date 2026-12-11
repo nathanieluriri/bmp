@@ -9,8 +9,9 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bmp_bridge/bmp_bridge.dart';
+import 'package:bmp_ui/bmp_ui.dart' show BmpHealth;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show Clipboard;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'capture.dart';
 import 'source_page.dart' show splitHub;

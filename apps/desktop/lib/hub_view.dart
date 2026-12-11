@@ -7,8 +7,9 @@
 import 'dart:async';
 
 import 'package:bmp_bridge/bmp_bridge.dart';
+import 'package:bmp_ui/bmp_ui.dart' show BmpHealth;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show Clipboard;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'ui/pc_app.dart';
 import 'ui/view_models.dart';
@@ -344,6 +345,7 @@ class _HubViewState extends State<HubView> {
       latencyMs: p.meanLatencyMs,
       depthMs: p.bufferDepthMs,
       underruns: p.underrunCount,
+      lossBp: p.lossBp,
       drops: p.authFailures.toInt(),
       lastSeen: _ago(p.lastSeenMs),
     );

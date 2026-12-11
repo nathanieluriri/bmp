@@ -294,7 +294,7 @@ final List<BmpPcStage> bmpPcStages = [
   ),
   BmpPcStage(
     'Weak link',
-    _on.copyWith(phones: [pixel.copyWith(health: BmpHealth.weak, drops: 380, depthMs: 420, level: 0.4)]),
+    _on.copyWith(phones: [pixel.copyWith(health: BmpHealth.weak, lossBp: 380, depthMs: 420, level: 0.4)]),
     note: 'a word and a shape, plus the numbers behind it',
   ),
   BmpPcStage(

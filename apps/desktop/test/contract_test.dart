@@ -129,6 +129,9 @@ void main() {
       'bytesLabel': 'bytes',
       'depthMs': 'depth_ms',
       'underruns': 'underruns',
+      'lossBp': 'loss_bp',
+      'drops': 'auth_failures',
+      'health': 'health',
       'latencyMs': 'mean_latency_ms',
       'lastSeen': 'last_rx_ms',
       'phase': 'streaming',
@@ -138,9 +141,12 @@ void main() {
       expect(ours, contains(entry.key), reason: '${entry.key} has nowhere to land');
     }
     // Reported by the hub, not on a PC screen yet. See docs/INTEGRATION.md.
+    // `audio_age_ms` and `jitter_ms` are the raw arrivals behind `health`: the
+    // row prints the grade the hub sealed from them, not the inputs.
     const notShown = {
       'source_id', 'sas', 'token_ok', 'accepted', 'resumed', 'stale', 'packets',
-      'audio_packets', 'frames_in', 'auth_failures', 'max_latency_ms',
+      'audio_packets', 'frames_in', 'max_latency_ms',
+      'audio_age_ms', 'jitter_ms',
     };
     expect(peers.toSet().difference(fed.values.toSet()).difference(notShown), isEmpty,
         reason: 'a new PeerDto field needs a decision, not a silent drop');

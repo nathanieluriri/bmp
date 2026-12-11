@@ -202,6 +202,7 @@ class BmpPeer {
     this.latencyMs = 0,
     this.depthMs = 0,
     this.underruns = 0,
+    this.lossBp,
     this.drops = 0,
     this.lastSeen,
     this.endedNote,
@@ -230,6 +231,11 @@ class BmpPeer {
   /// Audio the hub is holding back before it plays, in milliseconds.
   final int depthMs;
   final int underruns;
+
+  /// Holes this hub counted in this phone's sequence, in basis points (100 bp is
+  /// 1%). Null means no heartbeat has been sealed yet, which is a different
+  /// sentence from a link that lost nothing.
+  final int? lossBp;
   final int drops;
 
   /// For a phone that is paired but silent, in words.
@@ -238,6 +244,15 @@ class BmpPeer {
   /// Why a session that was running stopped. The hub knows this; `PeerDto` has no
   /// field for it yet, which docs/INTEGRATION.md asks the backend to add.
   final String? endedNote;
+
+  /// What this uplink is losing, in the words the row has room for. `drops` is
+  /// counted by a hub that refused packets, so it is named for that rather than
+  /// standing in for network loss.
+  String get gapNote => <String>[
+        if (lossBp != null) '${(lossBp! / 100).toStringAsFixed(1)}% missing',
+        if (drops > 0) '$drops refused',
+        if (underruns > 0) '$underruns starved',
+      ].join(', ');
 
   bool get live => phase.live;
 
@@ -284,6 +299,7 @@ class BmpPeer {
     double? latencyMs,
     int? depthMs,
     int? underruns,
+    int? lossBp,
     int? drops,
     String? lastSeen,
     String? endedNote,
@@ -304,6 +320,7 @@ class BmpPeer {
       latencyMs: latencyMs ?? this.latencyMs,
       depthMs: depthMs ?? this.depthMs,
       underruns: underruns ?? this.underruns,
+      lossBp: lossBp ?? this.lossBp,
       drops: drops ?? this.drops,
       lastSeen: lastSeen ?? this.lastSeen,
       endedNote: endedNote ?? this.endedNote,

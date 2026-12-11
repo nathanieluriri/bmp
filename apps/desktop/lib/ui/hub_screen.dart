@@ -388,9 +388,7 @@ class _PhoneCardState extends State<_PhoneCard> {
             ),
             BmpOneLine(
               label: 'Gaps',
-              value: peer.underruns + peer.drops == 0
-                  ? 'none'
-                  : '${peer.drops} lost, ${peer.underruns} starved',
+              value: peer.gapNote.isEmpty ? 'nothing measured' : peer.gapNote,
             ),
           ],
           if (peer.quiet) ...[
