@@ -175,7 +175,7 @@ by discrete steps rather than travel.
 
 ## 5. Component map
 
-BMP owns 20 components in `packages/bmp_ui`. The middle column is the reference control
+BMP owns the components below in `packages/bmp_ui`. The middle column is the reference control
 this one borrows its reaction from; the right column is what BMP adds or drops, because a
 pairing screen is not a marketing page.
 
@@ -197,11 +197,11 @@ pairing screen is not a marketing page.
 | `BmpBanner` | `progress`, static parts | Flat two-tone plate with an ink outline and a leading shape; no idle motion | four tones: info, weak, danger, great |
 | `BmpPairingCode` | `otp` | Escalating stamp hits as digits confirm, then a full-row combo finisher and a `burst` | six digits, not four; the digit boxes are the SAS read, and both apps draw the same component |
 | `BmpStatusPill` | `agent-status` | State word plus a drawn shape; a change fires one `puff` and a wedge fan | the shape differs per state rather than only the colour, see section 7 |
-| `BmpLinkBeads` | `notify-stack` contrails, `slider` cumulus trail | Beads travel the phone-to-PC path at packet rate; they thin out when the queue drains and stall when it does | this is BMP's readout, not an effect: quiet link means few beads, weak link means beads that bunch up |
+| `BmpLinkMeter` | `notify-stack` contrails, `slider` cumulus trail | Beads travel the phone-to-PC path at packet rate; they thin out when the queue drains and stall when it does | this is BMP's readout, not an effect: quiet link means few beads, weak link means beads that bunch up |
 | `BmpAudioLevel` | `dial` | Needle shake grows with level, live sparks past the ceiling, redline arc fills as it climbs | drawn as a bar with a peak-hold cap rather than a tachometer |
 | `BmpEmptyState` | the gallery's caption blocks | Nothing animates; a drawn glyph, one line of plain words, one action | |
 | `BmpSpinner` | `progress` storm cloud | A plate outline orbits on its own ink line, no cloud | only while a call is in flight, never as decoration |
-| `BmpEffectsLayer` | the fixed `canvas.sakuga-fx`, `add()`, `tick()` | One overlay above the tree, pointer-transparent, one shared clock, whole list dropped for reduced motion | |
+| `BmpFxLayer` | the fixed `canvas.sakuga-fx`, `add()`, `tick()` | One overlay above the tree, pointer-transparent, one shared clock, whole list dropped for reduced motion | |
 
 Deliberately not ported: `dropzone`, `command`, `composer`, `swipe-deck`, `sortable`,
 `star-rating`, `rating`, `tabs`, `accordion`, `copy`, `pull-refresh`. BMP has no such
@@ -262,13 +262,15 @@ and is always the accent tone on an ink outline at `rot = -0.12` rad.
 ## 7. Screens and states
 
 State names come from `rust/bmp-networking/src/sender.rs`, which is the contract, checked
-by `packages/bmp_ui/test/contract_test.dart`.
+by `apps/mobile/test/contract_test.dart`.
 
-`UiState`: `idle`, `connecting`, `comparingCode`, `waitingForApproval`, `connectedQuiet`,
-`streaming`, `reconnecting`, `refused`, `ended`. The UI side adds `searching`, which
-discovery needs and the sender has no opinion about. `UiState::shows_pairing_code()` is
-reproduced exactly: the code is on screen only in `comparingCode` and
-`waitingForApproval`.
+`UiState`: `idle`, `connecting`, `comparing code`, `waiting for approval`, `connected`,
+`streaming`, `reconnecting`, `refused`, `ended`. Each `BmpPhase` variant is named after the
+Rust one, so `comparingCode`, and carries its wire string beside it. The UI side adds
+`searching`, which discovery needs and the sender has no opinion about. "Connected but
+quiet" is not a tenth state: it is `connected` with a level near zero, so a silent sender
+never looks like a broken link. `UiState::shows_pairing_code()` is reproduced exactly: the
+code is on screen only in `comparingCode` and `waitingForApproval`.
 
 `Health`: `great`, `good`, `weak`, `offline`, in the reference's ordering sense, and drawn
 as a word plus a distinct shape so a colour-blind person and a screen reader both get the
@@ -279,19 +281,20 @@ Refusal copy, one screen per reason, from `RejectReason`:
 
 | `RejectReason` | Headline | What the person does |
 |---|---|---|
-| `Denied` | The PC said no | Ask them to press Allow, then try again |
-| `KeyChanged` | This phone changed since it was paired | Re-pair from both sides |
-| `Busy` | The hub is full | Disconnect a phone or wait |
-| `VersionMismatch`, `UpdateRequired` | Update both apps | Install the same version on each |
-| `RateLimited` | Too many tries just now | Wait, then one retry |
+| `NotPaired` | This PC does not know this phone | Find the PC again and have it press Allow |
+| `KeyChanged` | This phone has a new key | Forget the PC and pair from both sides |
+| `Busy` | The PC is already busy | Pick another PC or wait for a slot |
+| `VersionMismatch` | The two apps disagree | Update both apps |
+| `RateLimited` | Too many tries | Wait a minute, then one retry |
+| `UpdateRequired` | One app is too old | Update both apps |
 
-End copy, from `EndReason`: `Kicked`, `Timeout`, `Expired`, `HubStopping`, `Replaced`,
-`Unknown`. Each names which side ended it and whether a retry would work.
+End copy, from `EndReason`: `Denied`, `Kicked`, `Timeout`, `Expired`, `HubStopping`,
+`Replaced`, `Unknown`. Each names which side ended it and whether a retry would work.
 
 Phone screens: welcome, open BMP on your PC, searching, one PC found, several found, none
 found with manual address, connecting, compare code, waiting for approval, capture
 explainer, capture denied, connected but quiet, streaming, silent audio warning, weak
-health, reconnecting, five refusals, ended, returning user, settings, advanced.
+health, reconnecting, a screen per refusal, ended, returning user, settings, advanced.
 
 PC screens: welcome, choose output with test sound, firewall help, waiting for a phone,
 approve a pairing code, one through four phones, a phone muted, a phone paused, weak

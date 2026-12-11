@@ -229,13 +229,19 @@ class BmpDeviceRow extends StatelessWidget {
                   ],
                 ),
               ),
+              // The tail keeps its natural size and the name gives way first, so
+              // a row cannot ask for a long status word beside an action. The pill
+              // is capped and truncates instead of pushing the row apart.
               if (health != null) ...[
                 const SizedBox(width: BmpTokens.gapSm),
-                BmpHealthGlyph(health: health!, showWord: sub == null),
+                BmpHealthGlyph(health: health!, showWord: sub == null && status == null),
               ],
               if (status != null) ...[
                 const SizedBox(width: BmpTokens.gapSm),
-                BmpStatusPill(label: status!, tone: statusTone),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 120),
+                  child: BmpStatusPill(label: status!, tone: statusTone),
+                ),
               ],
               if (trailing != null) ...[const SizedBox(width: BmpTokens.gapSm), trailing!],
             ],

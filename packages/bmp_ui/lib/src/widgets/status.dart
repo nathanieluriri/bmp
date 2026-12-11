@@ -77,9 +77,13 @@ class BmpHealthGlyph extends StatelessWidget {
         children: [
           glyph,
           const SizedBox(width: BmpTokens.gapSm),
-          Text(
-            health.uppercase,
-            style: BmpType.label(p).copyWith(color: health.colorOf(p), fontSize: 11),
+          Flexible(
+            child: Text(
+              health.uppercase,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: BmpType.label(p).copyWith(color: health.colorOf(p), fontSize: 11),
+            ),
           ),
         ],
       ),
@@ -170,9 +174,13 @@ class BmpStatusPill extends StatelessWidget {
                 painter: _PillShapePainter(shape: shape, color: color, p: p),
               ),
               const SizedBox(width: 7),
-              Text(
-                label.toUpperCase(),
-                style: BmpType.label(p).copyWith(color: color, fontSize: 11, letterSpacing: 1.2),
+              Flexible(
+                child: Text(
+                  label.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: BmpType.label(p).copyWith(color: color, fontSize: 11, letterSpacing: 1.2),
+                ),
               ),
             ],
           ),
@@ -709,23 +717,34 @@ class BmpPairingCode extends StatelessWidget {
     final p = bmpPalette(context);
     final digits = code.split('');
     final color = p.toneOf(tone);
+    final split = digits.length == 6 ? BmpTokens.gap : 0.0;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Semantics(
           label: 'Pairing code ${digits.join(' ')}',
           excludeSemantics: true,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < digits.length; i++) ...[
-                if (i == 3 && digits.length == 6) const SizedBox(width: BmpTokens.gap),
-                CustomPaint(
-                  size: Size(digit, digit),
-                  painter: _DigitPainter(digit: digits[i], color: color, p: p, side: digit),
-                ),
-              ],
-            ],
+          // Six plates have to fit the smallest phone, so a plate shrinks before
+          // the row clips. It never goes below a target a thumb can still hit.
+          child: LayoutBuilder(
+            builder: (context, bounds) {
+              final room = bounds.maxWidth;
+              final double side = room.isInfinite || digits.isEmpty
+                  ? digit
+                  : ((room - split) / digits.length).clamp(28.0, digit);
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < digits.length; i++) ...[
+                    if (i == 3 && digits.length == 6) SizedBox(width: split),
+                    CustomPaint(
+                      size: Size(side, side),
+                      painter: _DigitPainter(digit: digits[i], color: color, p: p, side: side),
+                    ),
+                  ],
+                ],
+              );
+            },
           ),
         ),
         if (note != null) ...[
@@ -802,28 +821,66 @@ class BmpStepper extends StatelessWidget {
     return Semantics(
       label: 'Step ${here + 1} of ${steps.length}: ${steps[here]}',
       excludeSemantics: true,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < steps.length; i++) ...[
-            if (i > 0)
-              Container(
-                width: compact ? 14 : 26,
-                height: 2.4,
-                color: i <= here ? p.line : p.raised,
+      // Narrow screens lose the words rather than the numbers, and the current
+      // word is written out underneath so the sentence is never cut in half.
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final room = bounds.maxWidth;
+          final showWords = !compact && (room.isInfinite || room >= _wordsWidth(context, p));
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < steps.length; i++) ...[
+                    if (i > 0)
+                      Container(
+                        width: showWords ? 26 : 14,
+                        height: 2.4,
+                        color: i <= here ? p.line : p.raised,
+                      ),
+                    _StepBubble(
+                      done: i < here,
+                      current: i == here,
+                      n: i + 1,
+                      label: steps[i],
+                      compact: !showWords,
+                      onTap: onTap != null && i <= here ? () => onTap!(i) : null,
+                    ),
+                  ],
+                ],
               ),
-            _StepBubble(
-              done: i < here,
-              current: i == here,
-              n: i + 1,
-              label: steps[i],
-              compact: compact,
-              onTap: onTap != null && i <= here ? () => onTap!(i) : null,
-            ),
-          ],
-        ],
+              if (!showWords)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    '${here + 1} / ${steps.length}  ${steps[here]}',
+                    style: BmpType.meta(p).copyWith(color: p.text),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
+  }
+
+  /// Natural width with every label drawn, measured so the choice above matches
+  /// the real font instead of a guess.
+  double _wordsWidth(BuildContext context, BmpPalette p) {
+    final direction = Directionality.of(context);
+    var total = 0.0;
+    for (final step in steps) {
+      final tp = TextPainter(
+        text: TextSpan(text: step, style: BmpType.title(p).copyWith(fontSize: 13)),
+        textDirection: direction,
+      )..layout();
+      total += 30 + 7 + tp.width + BmpTokens.gapSm;
+      tp.dispose();
+    }
+    return total + 26 * (steps.length - 1);
   }
 }
 

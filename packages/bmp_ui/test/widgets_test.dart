@@ -133,6 +133,32 @@ void main() {
       expect(find.byType(BmpSpinner), findsOneWidget, reason: 'busy shows the spinner');
     });
 
+    testWidgets('a hold button needs the whole hold', (tester) async {
+      var fired = 0;
+      await pumpStage(
+        tester,
+        BmpHoldButton(
+          label: 'Stop the hub',
+          hold: const Duration(milliseconds: 600),
+          onConfirm: () => fired++,
+        ),
+      );
+      final center = tester.getCenter(find.byType(BmpHoldButton));
+      final early = await tester.startGesture(center);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await early.up();
+      await tester.pumpAndSettle();
+      expect(fired, 0, reason: 'letting go early must not do the thing');
+      final held = await tester.startGesture(center);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(fired, 1);
+      await held.up();
+      await tester.pumpAndSettle();
+      expect(fired, 1, reason: 'the rest of the hold does not fire it again');
+    });
+
     testWidgets('an icon button is a square tap target with a tooltip', (tester) async {
       await pumpStage(tester, BmpIconButton(icon: BmpGlyph.settings, tooltip: 'Settings', onTap: () {}));
       final box = tester.getSize(find.byType(BmpIconButton));

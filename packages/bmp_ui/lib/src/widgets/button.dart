@@ -182,6 +182,179 @@ class _BmpButtonState extends State<BmpButton> {
       );
 }
 
+/// A confirm that needs a held press rather than a tap. The plate floods from the
+/// left while the finger stays down and drains back when it leaves, and the label
+/// inverts as the flood passes under it, so a quick tap cannot do the thing.
+/// BMP uses it once, for stopping the hub.
+class BmpHoldButton extends StatefulWidget {
+  const BmpHoldButton({
+    super.key,
+    required this.label,
+    required this.onConfirm,
+    this.hold = const Duration(milliseconds: 900),
+    this.expand = false,
+    this.enabled = true,
+    this.semanticLabel,
+  });
+
+  final String label;
+  final VoidCallback? onConfirm;
+  final Duration hold;
+  final bool expand;
+  final bool enabled;
+  final String? semanticLabel;
+
+  @override
+  State<BmpHoldButton> createState() => _BmpHoldButtonState();
+}
+
+class _BmpHoldButtonState extends State<BmpHoldButton> with SingleTickerProviderStateMixin {
+  late final AnimationController _fill = AnimationController(
+    vsync: this,
+    duration: widget.hold,
+  );
+  final GlobalKey<BmpFxLayerState> _fx = GlobalKey<BmpFxLayerState>();
+  bool _cracked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fill.addListener(_onValue);
+    _fill.addStatusListener(_onStatus);
+  }
+
+  @override
+  void didUpdateWidget(BmpHoldButton old) {
+    super.didUpdateWidget(old);
+    if (old.hold != widget.hold) {
+      _fill.duration = widget.hold;
+    }
+  }
+
+  @override
+  void dispose() {
+    _fill.dispose();
+    super.dispose();
+  }
+
+  void _onValue() {
+    if (_fill.value <= 0) {
+      _cracked = false;
+    } else if (!_cracked && _fill.value > 0.72) {
+      _cracked = true;
+      _fx.currentState?.fire(BmpFxKind.shards, align: const Alignment(0.75, -0.7));
+    }
+  }
+
+  void _onStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed) {
+      return;
+    }
+    _fx.currentState?.fire(BmpFxKind.burst);
+    _fx.currentState?.fire(BmpFxKind.zuza, align: const Alignment(-0.45, -0.8));
+    _fill.value = 0;
+    widget.onConfirm?.call();
+  }
+
+  void _start() {
+    if (!widget.enabled || widget.onConfirm == null) {
+      return;
+    }
+    _fill.forward(from: 0);
+    _fx.currentState?.fire(BmpFxKind.lines);
+  }
+
+  void _end() {
+    if (_fill.isAnimating) {
+      _fill.reverse();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = bmpPalette(context);
+    final live = widget.enabled && widget.onConfirm != null;
+    Widget core = BmpPressable(
+      enabled: live,
+      onPressStart: _start,
+      onPressEnd: _end,
+      low: 0.9,
+      semanticLabel: widget.semanticLabel ?? widget.label,
+      hint: 'Press and hold',
+      builder: (context, press) => AnimatedBuilder(
+        animation: _fill,
+        builder: (context, _) => _plate(p, press, _fill.value, live),
+      ),
+    );
+    core = BmpFxLayer(key: _fx, child: core);
+    return widget.expand ? SizedBox(width: double.infinity, child: core) : core;
+  }
+
+  Widget _plate(BmpPalette p, BmpPress press, double v, bool live) {
+    final flood = p.danger;
+    return SizedBox(
+      height: BmpButton.heightLarge,
+      child: BmpPlate(
+        fill: press.toneFor(p, p.surface),
+        outline: live ? flood : null,
+        border: BmpTokens.borderHeavy,
+        shadowOffset: press.shadowAt(BmpTokens.shadowOffsetSm),
+        padding: const EdgeInsets.symmetric(horizontal: 22),
+        squash: press.squash,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final w = box.maxWidth;
+            final h = box.maxHeight.isFinite ? box.maxHeight : 44.0;
+            Widget label(Color ink) => SizedBox(
+                  width: w,
+                  height: h,
+                  child: Text(
+                    widget.label,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: BmpType.title(p).copyWith(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.2,
+                      height: 1.1,
+                      color: ink,
+                    ),
+                  ),
+                );
+            return Stack(
+              children: [
+                if (v > 0)
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    height: h,
+                    width: w * v,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(BmpTokens.radiusSm),
+                      child: ColoredBox(color: flood),
+                    ),
+                  ),
+                label(p.text),
+                if (v > 0)
+                  ClipRect(
+                    child: SizedBox(
+                      width: w * v,
+                      height: h,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: label(bmpOn(p, flood)),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
 /// A square plate carrying only an icon. Always labelled, because an unlabelled
 /// icon is invisible to a screen reader.
 class BmpIconButton extends StatelessWidget {

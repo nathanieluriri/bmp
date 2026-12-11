@@ -87,6 +87,8 @@ class BmpPressable extends StatefulWidget {
     super.key,
     required this.builder,
     this.onTap,
+    this.onPressStart,
+    this.onPressEnd,
     this.enabled = true,
     this.focusNode,
     this.autofocus = false,
@@ -99,6 +101,12 @@ class BmpPressable extends StatefulWidget {
 
   final Widget Function(BuildContext context, BmpPress press) builder;
   final VoidCallback? onTap;
+
+  /// Fired the moment a press lands, and again when it leaves, whether or not it
+  /// became a tap. A hold button runs its timer off these and leaves [onTap] null
+  /// so a quick tap does nothing.
+  final VoidCallback? onPressStart;
+  final VoidCallback? onPressEnd;
   final bool enabled;
   final FocusNode? focusNode;
   final bool autofocus;
@@ -184,6 +192,7 @@ class _BmpPressableState extends State<BmpPressable> with TickerProviderStateMix
       _focus.requestFocus();
     }
     _drive(widget.low, release: false);
+    widget.onPressStart?.call();
   }
 
   void _onUp(TapUpDetails _) {
@@ -193,6 +202,7 @@ class _BmpPressableState extends State<BmpPressable> with TickerProviderStateMix
     setState(() => _down = false);
     _drive(1, release: true, velocity: -1.4);
     _lean.animateWith(SpringSimulation(BmpSpringDesc.tilt, _lean.value, 0, -6));
+    widget.onPressEnd?.call();
     widget.onTap?.call();
   }
 
@@ -202,10 +212,11 @@ class _BmpPressableState extends State<BmpPressable> with TickerProviderStateMix
     }
     setState(() => _down = false);
     _drive(1, release: true);
+    widget.onPressEnd?.call();
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (!widget.enabled || widget.onTap == null) {
+    if (!widget.enabled || (widget.onTap == null && widget.onPressStart == null)) {
       return KeyEventResult.ignored;
     }
     final isActivate = event.logicalKey == LogicalKeyboardKey.enter ||
@@ -215,13 +226,15 @@ class _BmpPressableState extends State<BmpPressable> with TickerProviderStateMix
       return KeyEventResult.ignored;
     }
     if (event is KeyUpEvent) {
+      widget.onPressEnd?.call();
       return KeyEventResult.handled;
     }
     if (event is KeyRepeatEvent) {
       return KeyEventResult.handled;
     }
     _drive(widget.low, release: false);
-    widget.onTap!.call();
+    widget.onPressStart?.call();
+    widget.onTap?.call();
     _keyRelease?.cancel();
     _keyRelease = Timer(BmpTokens.press, () {
       if (!mounted) {

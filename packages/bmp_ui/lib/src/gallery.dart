@@ -154,6 +154,11 @@ class _BmpGalleryScreenState extends State<BmpGalleryScreen> {
             const BmpButton(label: 'Unavailable', enabled: false),
             BmpButton(label: 'Dead', tone: BmpButtonTone.danger, enabled: false),
           ]),
+          const SizedBox(height: BmpTokens.gapSm),
+          _row([
+            BmpHoldButton(label: 'Hold to stop', onConfirm: () {}),
+            BmpHoldButton(label: 'Hold disabled', enabled: false, onConfirm: () {}),
+          ]),
         ],
       );
 
@@ -397,13 +402,10 @@ class _BmpGalleryScreenState extends State<BmpGalleryScreen> {
           _head(p, 'Pairing code', 'Three digits then four. Read out loud, so the split matters.'),
           const BmpPairingCode(code: '482 913', tone: BmpTone.great, note: 'Check these match the computer, then tap Allow.'),
           const SizedBox(height: BmpTokens.gap),
-          Row(
-            children: [
-              const BmpPairingCode(code: '104 872', digit: 34),
-              const SizedBox(width: BmpTokens.gapLg),
-              const BmpPairingCode(code: '993 001', tone: BmpTone.danger, digit: 34),
-            ],
-          ),
+          _row([
+            const BmpPairingCode(code: '104 872', digit: 34),
+            const BmpPairingCode(code: '993 001', tone: BmpTone.danger, digit: 34),
+          ], gap: BmpTokens.gapLg),
         ],
       );
 
