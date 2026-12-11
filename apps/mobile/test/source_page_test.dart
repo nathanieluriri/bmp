@@ -95,13 +95,18 @@ Future<Harness> mountSource(
   await tester.binding.setSurfaceSize(const Size(1000, 2200));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(MaterialApp(
-    home: SourceView(
-      source: source,
-      capture: capture ??
-          AudioCapture(
-              control: _captureChannel,
-              audio: _audioChannel,
-              net: _netChannel),
+    // Motion is pinned the way the design tests pin it: a press spring that is
+    // still moving shifts a control between the finder and the hit test.
+    home: BmpMotion.pinned(
+      scale: BmpMotion.off,
+      child: SourceView(
+        source: source,
+        capture: capture ??
+            AudioCapture(
+                control: _captureChannel,
+                audio: _audioChannel,
+                net: _netChannel),
+      ),
     ),
   ));
   await settle(tester);
@@ -122,6 +127,16 @@ Uint8List block(int samples, int value) {
     out.setInt16(i * 2, value, Endian.little);
   }
   return out.buffer.asUint8List();
+}
+
+/// Brings a control into view and taps it, which is what a hand does. The live
+/// screen is taller than the test surface, so its button has to be scrolled to
+/// before the pointer lands on it.
+Future<void> tapKey(WidgetTester tester, String key) async {
+  final finder = find.byKey(Key(key));
+  await tester.ensureVisible(finder);
+  await settle(tester);
+  await tester.tap(finder);
 }
 
 void main() {
@@ -209,7 +224,7 @@ void main() {
       ..install(tester.binding);
     await mountSource(tester, state: fakeSourceState(state: 'connected'));
 
-    await tester.tap(find.byKey(const Key('grant')));
+    await tapKey(tester, 'grant');
     await settle(tester);
 
     expect(log.methods, contains('grant'));
@@ -227,7 +242,7 @@ void main() {
     expect(log.methods, contains('available'));
     expect(find.text('Allow capture'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('grant')));
+    await tapKey(tester, 'grant');
     await settle(tester);
 
     expect(log.methods, contains('grant'));
@@ -248,7 +263,7 @@ void main() {
     final h = await mountSource(
         tester, state: fakeSourceState(state: 'connected'));
 
-    await tester.tap(find.byKey(const Key('grant')));
+    await tapKey(tester, 'grant');
     await settle(tester);
     await tester.tap(find.byKey(const Key('disconnect')));
     await settle(tester);

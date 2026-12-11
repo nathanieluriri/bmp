@@ -391,6 +391,16 @@ class _SourceViewState extends State<SourceView> {
     return hub;
   }
 
+  /// Which PC to name, if any. The bridge keeps reporting the address of the last
+  /// session even while the phone is idle, and naming that machine on a screen
+  /// whose job is to ask for a choice prints the same words twice.
+  String? _hubNameFor(BmpPhase phase, String hub) {
+    if (phase != BmpPhase.idle && phase != BmpPhase.searching && hub.isNotEmpty) {
+      return _nameFor(hub);
+    }
+    return _asked.isEmpty ? null : _asked;
+  }
+
   String _codecLabelOf(SourceStateDto st) {
     return switch (st.codec) {
       '' => '',
@@ -413,7 +423,7 @@ class _SourceViewState extends State<SourceView> {
       searched: _searched,
       addressError: _addressError,
       sas: (st == null || st.sas.isEmpty) ? null : st.sas,
-      hubName: hub.isEmpty ? _asked : _nameFor(hub),
+      hubName: _hubNameFor(phase, hub),
       fingerprint: (st == null || st.fingerprint.isEmpty) ? null : st.fingerprint,
       refusal: phase == BmpPhase.refused ? _refusalOf(reason) : null,
       ended: phase == BmpPhase.ended ? _endedOf(reason) : null,
