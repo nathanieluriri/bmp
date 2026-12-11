@@ -36,6 +36,10 @@ dependencies:
   bmp_bridge:
     path: ../../packages/bmp_bridge
 
+  # The look of every screen here. Screens only ever import this package.
+  bmp_ui:
+    path: ../../packages/bmp_ui
+
   # The pairing store lives in the per-user documents dir.
   path_provider: ^2.1.5
 
