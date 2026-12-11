@@ -764,10 +764,15 @@ class SourceStartDto {
 class SourceStateDto {
   final bool running;
 
-  /// idle | connecting | verifyingSas | awaitingHub | live | lost | rejected:*
+  /// One of item 7's screen words: idle | connecting | comparing code | waiting for approval |
+  /// connected | streaming | reconnecting | refused | ended. It is the owner task's `UiState`,
+  /// not the sender's state, so a screen cannot print a claim the PC has not confirmed.
+  /// `searching` is not here: that is discovery, and this row already has a hub.
   final String state;
   final String hub;
   final String fingerprint;
+
+  /// The 6 digit code, present only while there is something to compare it against.
   final String sas;
   final String codec;
   final int streamId;
