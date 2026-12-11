@@ -82,8 +82,16 @@ void main() {
 
   group('fonts', () {
     testWidgets('the bundled faces register from the asset bundle', (tester) async {
-      final loaded = await loadBmpFonts();
+      late List<String> loaded;
+      // The asset read and the engine reply only complete in a real async zone.
+      await tester.runAsync(() async {
+        loaded = await loadBmpFonts();
+      });
       expect(loaded, hasLength(4));
+      // A font load makes the engine announce a system font change, which
+      // schedules a frame. Run it here or the scheduler finds a callback that
+      // outlived the tree.
+      await tester.pumpAndSettle();
     });
   });
 

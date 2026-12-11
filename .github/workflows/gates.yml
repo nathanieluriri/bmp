@@ -104,15 +104,21 @@ jobs:
           (cd packages/bmp_ui && flutter test --no-pub test/screenshots_test.dart)
           (cd apps/desktop && flutter test --no-pub test/screenshots_test.dart)
           (cd apps/mobile && flutter test --no-pub test/screenshots_test.dart)
-          echo "captured $(ls "$BMP_SHOT_DIR" | wc -l) pictures"
+          echo "captured $(find "$BMP_SHOT_DIR" -name '*.png' | wc -l) pictures"
 
       - name: the committed set must be the captured set
         env:
           BMP_SHOT_DIR: ${{ runner.temp }}/screens
         run: |
           set -euo pipefail
-          ls "$BMP_SHOT_DIR" | sort > "$RUNNER_TEMP/captured.txt"
-          ls docs/screenshots | sort > "$RUNNER_TEMP/committed.txt"
+          # Only pictures count. docs/screenshots also holds the note that says how
+          # they were made, and the capture directory has no such file.
+          find "$BMP_SHOT_DIR" -maxdepth 1 -name '*.png' -printf '%f\n' | sort > "$RUNNER_TEMP/captured.txt"
+          find docs/screenshots -maxdepth 1 -name '*.png' -printf '%f\n' | sort > "$RUNNER_TEMP/committed.txt"
+          if [ ! -s "$RUNNER_TEMP/captured.txt" ]; then
+            echo "::error::the capture suites produced no pictures, so there is nothing to compare."
+            exit 1
+          fi
           if ! diff -u "$RUNNER_TEMP/committed.txt" "$RUNNER_TEMP/captured.txt"; then
             echo "::error::docs/screenshots no longer matches what the screens render." \
                  "Re-run the three test/screenshots_test.dart files with BMP_SHOT_DIR" \
