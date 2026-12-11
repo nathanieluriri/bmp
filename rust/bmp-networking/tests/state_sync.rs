@@ -11,7 +11,10 @@
 //! survive the time it takes a person to press a button.
 
 use bmp_audio_engine::{AudioEngine, EngineConfig, FileSink};
-use bmp_common::{decode_header, DeviceId, EndReason, Health, Identity, MsgKind, PcmFormat};
+use bmp_common::{
+    decode_header, DeviceId, EndReason, Health, Identity, MsgKind, PcmFormat, RejectReason,
+};
+use bmp_networking::pairing::reject_packet;
 use bmp_networking::{
     EngineSink, Hub, HubConfig, Sender, SenderConfig, SenderState, UiState, UdpLink,
 };
@@ -125,6 +128,8 @@ struct Relay {
     mute: Arc<AtomicBool>,
     mute_up: Arc<AtomicBool>,
     saw: Arc<Mutex<Vec<Option<MsgKind>>>>,
+    sock: Arc<UdpSocket>,
+    phone: Arc<Mutex<Option<SocketAddr>>>,
 }
 
 impl Relay {
@@ -150,6 +155,17 @@ impl Relay {
     /// streaming, because no audio anyone will hear is moving.
     fn set_mute_up(&self, on: bool) {
         self.mute_up.store(on, Ordering::Relaxed);
+    }
+
+    /// Put one datagram on the wire to the phone, sent from the address the phone believes.
+    /// The relay *is* the hub as far as this sender is configured, so a test can hand the
+    /// phone something the PC never sent. That is not a cheat: so can anything else on the
+    /// LAN, which is exactly why plaintext has to be treated as evidence and not a verdict.
+    async fn to_phone(&self, bytes: &[u8]) {
+        let Some(to) = *self.phone.lock().unwrap() else {
+            panic!("the phone never spoke through this relay");
+        };
+        self.sock.send_to(bytes, to).await.expect("inject");
     }
 
     /// How many datagrams the hub sent actually reached the phone.
@@ -222,6 +238,8 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
         mute,
         mute_up,
         saw,
+        sock,
+        phone,
     }
 }
 
@@ -444,13 +462,13 @@ async fn a_candidate_that_ages_out_is_told_rather_than_refused() {
     stop.store(true, Ordering::Relaxed);
 }
 
-/// Item 6's other half, and the PC-restart row of "Done when". A phone waiting for a human is
-/// exempt from the silence ladder, because `note_silence` returns unless the state is already
-/// `Live` (sender.rs:652). So when the PC is killed or rebooted mid-wait, the phone goes on
-/// printing "waiting for approval" and a 6 digit code for a machine that is no longer there to
-/// read either, and nothing can ever change the screen. This phone *was* being answered: the hub
-/// advertises `CAP_STATUS` and heartbeats a pending slot, so the silence is a promise broken
-/// rather than an absence of information, and the phone is entitled to say so.
+/// Item 6's other half, and the PC-restart row of "Done when". A phone waiting for a human used
+/// to be exempt from the silence ladder, because `note_silence` only ever demoted a sender that
+/// was already `Live`. So when the PC was killed or rebooted mid-wait, the phone went on printing
+/// "waiting for approval" and a 6 digit code for a machine no longer there to read either, and
+/// nothing could ever change the screen. This phone *was* being answered: the hub advertises
+/// `CAP_STATUS` and heartbeats a pending slot, so the silence is a promise broken rather than an
+/// absence of information, and the phone is entitled to say so.
 #[tokio::test]
 async fn a_waiting_phone_whose_pc_stops_answering_says_so() {
     let (hub, stop) = spawn("losthub", HubConfig::loopback(0)).await;
@@ -919,6 +937,66 @@ async fn the_two_ends_agree_within_three_seconds() {
     assert!(
         hub.peers().iter().all(|p| p.device_id != PHONE),
         "the hub kept the slot it just released"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 6's ground rules, the half nobody has written down. A plaintext `Reject` is something
+/// anyone on the LAN can send, so it is evidence rather than a verdict, and the sender already
+/// knows that about a `Live` phone: the reject branch spares a stream and nothing else. Which
+/// leaves a phone that holds a verdict from the PC open to an unsigned byte arriving afterwards,
+/// turning a sealed farewell ("the stream ended, and here is why") into a refusal ("you were
+/// never paired"). The `Goodbye` branch refuses to reinterpret a refusal it acted on first; a
+/// rumour must not get the better of a verdict in either direction.
+#[tokio::test]
+async fn a_plaintext_reject_cannot_rewrite_a_sealed_farewell() {
+    let (hub, stop) = spawn("spoof", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-spoof"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert!(s.is_live(), "there has to be a session before one can be forged over");
+
+    // The PC ends the session properly, and says so under the session key.
+    hub.disconnect(PHONE);
+    let until = Instant::now() + Duration::from_secs(2);
+    while !matches!(s.state(), SenderState::Disconnected(_)) && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        s.state(),
+        SenderState::Disconnected(EndReason::Kicked),
+        "the sealed farewell did not arrive: {:?}",
+        s.state()
+    );
+    assert_eq!(
+        s.ui_state(),
+        UiState::Ended(EndReason::Kicked),
+        "the PC let go of a running stream, and the screen says that"
+    );
+
+    // Nothing else can now reach this phone but the byte under test, because the hub has
+    // already said everything it means to about a session it just released.
+    wire.set_mute(true);
+    wire.to_phone(&reject_packet(RejectReason::NotPaired, 0)).await;
+    let until = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+
+    assert_eq!(
+        s.state(),
+        SenderState::Disconnected(EndReason::Kicked),
+        "an unsigned reject turned the PC's farewell into a refusal it never sent: {:?}",
+        s.state()
+    );
+    assert_eq!(
+        s.ui_state(),
+        UiState::Ended(EndReason::Kicked),
+        "a refusal and a farewell are different screens, and only the sealed one is evidence"
     );
 
     stop.store(true, Ordering::Relaxed);
