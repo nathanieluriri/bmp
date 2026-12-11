@@ -238,6 +238,23 @@ pub struct SenderStats {
     pub hub_rev: u32,
 }
 
+impl SenderStats {
+    /// Clear the numbers that a running session is what explains. `Sender::forget` calls this when
+    /// it drops a session, and the source handle calls it when it finds its task gone, so the two
+    /// cannot drift apart: a source nobody is running has to report the same nothing as a source
+    /// that stopped, or every reader has to learn the difference for itself.
+    pub(crate) fn end_session(&mut self) {
+        self.end_reason = EndReason::Unknown;
+        self.echo_age_us = 0;
+        self.loss_bp = 0;
+        self.depth_ms = 0;
+        self.audio_age_ms = 0;
+        self.hub_jitter_ms = None;
+        self.hub_rev = 0;
+        self.state = SenderState::Idle;
+    }
+}
+
 /// A connected (or connecting) source.
 pub struct Sender {
     link: UdpLink,
@@ -1009,14 +1026,7 @@ impl Sender {
         self.status = None;
         self.health.reset();
         self.last_grade = None;
-        self.stats.end_reason = EndReason::Unknown;
-        self.stats.echo_age_us = 0;
-        self.stats.loss_bp = 0;
-        self.stats.depth_ms = 0;
-        self.stats.audio_age_ms = 0;
-        self.stats.hub_jitter_ms = None;
-        self.stats.hub_rev = 0;
-        self.stats.state = SenderState::Idle;
+        self.stats.end_session();
     }
 
     /// Bytes one datagram will carry for the negotiated codec, for the bandwidth

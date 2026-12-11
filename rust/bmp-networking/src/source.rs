@@ -100,6 +100,36 @@ impl SourceView {
     pub fn age_ms(&self) -> u64 {
         now_ms().saturating_sub(self.updated_unix_ms)
     }
+
+    /// Stop claiming anything that needs somebody to be running this session.
+    ///
+    /// The handle calls this on a read, not the task on its way out, because a task cannot report
+    /// its own death. The alternative is a guard that publishes while unwinding, and the deaths
+    /// this exists for are ones where unwinding is exactly what may not have happened.
+    ///
+    /// `Idle` is deliberately the same word a stopped phone reports rather than a new one: it is
+    /// what the bridge already turns into `running: false`, and inventing a state would put a word
+    /// on screen that item 7 has not agreed to yet. The reason goes in `error`, and only if the
+    /// task never got to give one.
+    ///
+    /// `updated_unix_ms` is left alone on purpose. A row nobody is writing has to keep aging, since
+    /// age is how a reader tells a dead owner from a slow one.
+    fn owner_gone(&mut self) {
+        if matches!(self.ui, UiState::Idle | UiState::Refused(_) | UiState::Ended(_)) {
+            return;
+        }
+        self.stats.end_session();
+        self.ui = UiState::Idle;
+        // A grade is a reading of a link somebody is watching. With nobody watching, the honest
+        // answer is that this phone does not know, not the last thing it thought.
+        self.health = Health::Offline;
+        // A pairing code is only on screen while a person has something to do with it, and after
+        // the task is gone nobody is comparing it anywhere.
+        self.sas.clear();
+        if self.error.is_empty() {
+            self.error = "the source task ended without saying why".to_string();
+        }
+    }
 }
 
 /// Shared state between the caller's thread and the task.
@@ -122,8 +152,15 @@ pub struct SourceHandle {
 
 impl SourceHandle {
     /// Copy the last published state. Never waits for the task and never blocks on the socket.
+    ///
+    /// A task that ended without publishing an ending left its last word behind, so the read is
+    /// where a dead owner stops being reported as a live session. See [`SourceView::owner_gone`].
     pub fn snapshot(&self) -> SourceView {
-        held(&self.inner.snap).clone()
+        let mut view = held(&self.inner.snap).clone();
+        if !self.alive() {
+            view.owner_gone();
+        }
+        view
     }
 
     /// Queue captured audio. Called from the OS capture callback, so it must not block: it
