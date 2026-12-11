@@ -49,8 +49,8 @@ rebuilds its model and the screen does the rest.
 Two types are worth knowing before the tables. `HubStateDto` and friends come
 over flutter_rust_bridge with camelCase fields, and every Rust `u64` arrives as a
 `BigInt`. Comparing or formatting one needs `.toInt()` or
-`.toString()` deliberately, which is why the shipped code has
-`models.dart:20` for `recordedDurationMs`.
+`.toString()` deliberately, which is why the bridge has its own getters in
+`packages/bmp_bridge/lib/src/models.dart`, such as `recordedDurationMs`.
 
 ## 3. PC: every field of `BmpPcModel`
 
@@ -186,24 +186,24 @@ the shape each one should take.
 |---|---|---|
 | `pane` | Navigation | `home`, `welcome`, `settings`, `advanced`, `gallery` |
 | `welcomeStep` | App storage | |
-| `phase` | `st.state` | Interim table below. Ask 1 makes it exact |
+| `phase` | `st.state` | It is `UiState::as_str()`, so it matches `BmpPhase.wire` word for word |
 | `pcs` | `await source.browse(const Duration(seconds: 2))` | One `BmpFoundPc` per `FoundHubDto`. Two seconds is what the shipped page uses |
 | `searched` | Your own flag | Set it when a browse returns |
 | `lastPc` | The stored hub address and name | |
 | `address` | The stored or typed address | |
 | `addressError` | Your own parse check | The bridge takes any string |
-| `sas` | `source.sas` | Six digits, empty until keys are derived |
+| `sas` | `source.sas` | Six digits. Rust clears it outside `comparing code` and `waiting for approval`, so the screen never shows a code with nobody waiting on it |
 | `hubName` | `st.hub` | |
 | `fingerprint` | `st.fingerprint` | |
-| `refusal` | `st.state == 'rejected'` plus `st.error` | Only the reason code is missing, ask 2 |
-| `ended` | `st.state == 'disconnected'` plus `st.error` | Ask 2 again |
+| `refusal` | `st.state == 'refused'` plus `source.reason` | Only the reason code is missing, ask 2 |
+| `ended` | `st.state == 'ended'` plus `source.reason` | Ask 2 again |
 | `bridgeError` | `main.dart`'s `startupError` | Already caught there, already a string |
 | `captureAvailable` | `await capture.available()` | False on a phone that cannot do this |
 | `captureGranted` | Your own flag after `grant()` succeeds | There is no getter |
 | `captureError` | `CaptureIdentityUnavailable.message`, or the denial | |
 | `level`, `peak` | The PCM blocks from `capture.listen` | RMS of the block, then hold the peak |
 | `backlogMs` | `source.buffering` | `SourceStateDto.queueMs` |
-| `health` | Derived today | `SourceView.health` exists in Rust and does not cross the bridge, ask 1 |
+| `health` | Derived today | `SourceView.health` is graded in Rust and still does not cross the bridge, ask 1 |
 | `packets` | `st.packets` | |
 | `bytesLabel` | `st.bytes` | |
 | `codecLabel` | `st.codec` plus the bitrate you asked for | |
@@ -215,26 +215,17 @@ the shape each one should take.
 `version`. `compatible` is yours to decide from `version`, and `lastSeen` comes
 from the app's memory of a paired PC that is not answering.
 
-The interim phase table, because `SenderState::as_str` and `UiState::as_str` are
-different words for different facts:
+`st.state` needs no table. Its nine words are `BmpPhase.wire`, and the tenth
+variant, `searching`, is the one the UI owns because discovery has no sender state
+of its own. `SourceController.live` is now `state == 'streaming'`, which is
+`UiState::Streaming`: the hub's heartbeat has said it heard audio in the last tick.
+So the phone cannot print Streaming while the PC hears nothing; it prints
+`connected`, and the screen for that says the PC has not said it can hear you yet.
 
-| `st.state` | `BmpPhase` |
-|---|---|
-| `idle` | `idle` |
-| `connecting` | `connecting` |
-| `verifying` | `comparingCode` |
-| `waiting for approval` | `waitingForApproval` |
-| `live` | `streaming` |
-| `reconnecting`, `lost` | `reconnecting` |
-| `disconnected` | `ended` |
-| `rejected` | `refused` |
-
-`live` to `streaming` is the over-claim that `UiState` was written to close: the
-sender says `Live` when it has a slot, and only `UiState::Streaming` waits for
-the hub's heartbeat to confirm that audio was recently heard. Until ask 1 lands,
-the phone will sometimes say Streaming while the PC hears nothing. The screen
-already handles that case honestly on the PC side, because the hub's row is
-driven by `PeerDto.streaming` and not by the phone's claim.
+What is left of ask 1 is the grade, not the word. `SourceView.health` is now
+`graded()` in `rust/bmp-networking/src/source.rs`, which forces `Offline` for
+`idle`, `refused` and `ended` so a phone that has no session does not report a poor
+one, and that value still stops at the bridge.
 
 | Callback | Call |
 |---|---|
@@ -295,23 +286,23 @@ port there.
 In the order I would want them, with the smallest change that fixes each. None of
 these are in my ownership, which is why they are here instead of in a patch.
 
-1. **`SourceStateDto` should carry `UiState` and `Health`.** `SourceView` already
-   has both (`rust/bmp-networking/src/source.rs:73` and `:75`), and
-   `state_dto` in `rust/bmp-bridge/src/api.rs:1147` copies everything except
-   them. Add `ui_state: String` from `view.ui.as_str()` and `health: String` from
-   `view.health.as_str()`. This is the change that lets the phone print the same
-   word the sender's own test suite checks, and it is what
-   `screen_truth.rs` is driving at. Until then the adapter uses the interim table
-   in section 6.
+1. **`SourceStateDto` should carry the phone's own grade.** The word half of this
+   has landed: `state_dto` copies `view.ui.as_str()`, so `st.state` is a `UiState`
+   and not a `SenderState`, and `sas` travels only while a code is worth comparing.
+   `view.health` is still dropped on the way out. Add `health: String` from
+   `view.health.as_str()`. It is `graded()` inside `rust/bmp-networking/src/source.rs`,
+   so it already answers `Offline` for `idle`, `refused` and `ended`, which is the
+   rule the phone screen wants and is currently recomputing in Dart. Until then the
+   adapter guesses health from the queue and the counters, as section 5 says.
 
 2. **A refusal and an end should arrive as reasons, not prose.**
    `SenderState::Rejected(RejectReason)` and `Disconnected(EndReason)` carry the
    enum, and `UiState::Refused` and `Ended` keep it, but the DTO flattens it into
-   `error: String`. Add `reason: Option<String>` from
-   `RejectReason::as_str` or `EndReason::as_str`. The phone has six refusal
-   screens and seven ending screens that are currently matched by reading English
-   text. The hub side needs the same thing once per row: it knows which
-   `EndReason` it fired when a peer went, and `PeerDto` has no place to say so,
+   `error: String`, which `SourceController.reason` hands over as a sentence. Add
+   `reason: Option<String>` from `RejectReason::as_str` or `EndReason::as_str`. The
+   phone has six refusal screens and seven ending screens that are currently matched
+   by reading English text. The hub side needs the same thing once per row: it knows
+   which `EndReason` it fired when a peer went, and `PeerDto` has no place to say so,
    which is why `BmpPeer.endedNote` has no source.
 
 3. **`HubStateDto.trusted` should be records, not ids.** The device store knows a
