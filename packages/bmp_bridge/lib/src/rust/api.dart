@@ -99,8 +99,9 @@ Future<SourceStateDto> stopSource() =>
     RustLib.instance.api.crateApiStopSource();
 
 /// Starts this process's log file and returns where it is, or the empty string when it
-/// could not be started. An empty `dir` is the per-user default, the same one the peer
-/// store uses. Safe to call on every launch: the second call changes nothing.
+/// could not be started. An empty `dir` picks the first folder this process may write
+/// in, which is a different folder on a phone than on a PC. Safe to call on every
+/// launch: the second call changes nothing.
 ///
 /// The writer is a background thread behind a bounded queue, so no call in this crate
 /// waits for a disk. When the queue is full a line is dropped and counted, never delayed.
