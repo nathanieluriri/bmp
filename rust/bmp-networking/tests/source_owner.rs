@@ -440,3 +440,93 @@ fn a_source_whose_owner_task_died_stops_claiming_sound() {
         "the row says nothing about the one thing a person needs to know: nobody is running it"
     );
 }
+
+/// Item 9, at the boundary item 1 built: a grade is a claim about a link, and a phone that has
+/// said goodbye has no link left to grade.
+///
+/// `HealthTracker::default` is `Weak` on purpose - before a first reading, "offline" would be a
+/// claim about a peer nobody has asked about yet. `forget` reuses that reset to throw away a
+/// finished session's history, which is right for the tracker and wrong for the published row.
+/// Once the goodbye is on the wire the honest word is the one `state_sync.rs` already insists on
+/// for a PC that cannot be seen: there is nothing to grade. The bridge is about to put this field
+/// in front of a person, so the two have to agree before it crosses.
+#[tokio::test]
+async fn a_phone_that_said_goodbye_stops_grading_the_link() {
+    let (hub, stop) = spawn("owner-grade", auto()).await;
+    let h = source(hub.addr().expect("hub addr"), "owner-grade", Duration::from_secs(5)).await;
+    for _ in 0..40 {
+        h.push_pcm(&tone(50, 500.0));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let warm = h.snapshot();
+    assert!(
+        warm.streaming(),
+        "premise: the row never claimed sound, so there is no earned grade to take back: {:?}",
+        warm.ui
+    );
+    assert_ne!(
+        warm.health,
+        Health::Offline,
+        "premise: a working uplink was never graded, so the row below cannot show a grade being \
+         left behind"
+    );
+
+    h.stop();
+    let ended = reaches(|| !h.alive(), Duration::from_secs(2)).await;
+    let snap = h.snapshot();
+    stop.store(true, Ordering::Relaxed);
+    assert!(
+        ended,
+        "the owner task was still running two seconds after being stopped, so something still \
+         owns this session and the grade below is its own"
+    );
+    assert_eq!(
+        snap.stats.state,
+        SenderState::Idle,
+        "a stopped phone is still reporting a session"
+    );
+    assert_eq!(
+        snap.health,
+        Health::Offline,
+        "the goodbye was sent and the row still describes a link rather than the absence of one: \
+         {:?}",
+        snap.health
+    );
+}
+
+/// Item 9's other half: the word and the grade are one claim, not two.
+///
+/// A refusal is published with the verdict pinned, because the PC's "no" stays true after the
+/// session is gone. The grade was not part of that pin, so the row reads "refused" beside a word
+/// that says a link exists and is merely poor.
+#[tokio::test]
+async fn a_refused_phone_has_no_link_to_grade() {
+    let (hub, stop) = spawn("owner-refused-grade", pairing()).await;
+    let h = source(
+        hub.addr().expect("hub addr"),
+        "owner-refused-grade",
+        Duration::from_secs(30),
+    )
+    .await;
+    let dev = wait_pending(&hub).await;
+    hub.deny(dev);
+    let refused = reaches(
+        || matches!(h.snapshot().ui, UiState::Refused(_)),
+        Duration::from_secs(5),
+    )
+    .await;
+    let snap = h.snapshot();
+    stop.store(true, Ordering::Relaxed);
+    assert!(
+        refused,
+        "premise: the phone never published the refusal it was given, so there is nothing to \
+         check beside it"
+    );
+    assert_eq!(
+        snap.health,
+        Health::Offline,
+        "the PC said no, and the row reports a link that is poor rather than no link at all: \
+         {:?}",
+        snap.health
+    );
+}
