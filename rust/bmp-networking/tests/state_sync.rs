@@ -603,6 +603,73 @@ async fn a_phone_reports_that_the_pc_closed() {
     );
 }
 
+/// Item 5, the last removal path that says nothing. When the same device reconnects from
+/// a new address, the hub drops the session that was in the slot and keeps the slot. It
+/// tells the new session nothing is wrong, and it tells the old one nothing at all: the
+/// only reply its keepalives get is a plaintext `Reject`, which a live phone must not
+/// believe, and which resets its silence timer, so the phone that lost the race goes on
+/// claiming a stream for as long as it keeps asking for one.
+#[tokio::test]
+async fn a_replaced_phone_is_told_its_session_is_over() {
+    let (hub, stop) = spawn("replaced", auto()).await;
+    let id = Identity::from_label("phone-replaced");
+    let mut old = sender(hub.addr().expect("hub addr"), Duration::from_millis(500)).await;
+    old.connect(&id, DeviceId(PHONE), None).await.expect("pair");
+    stream(&mut old, 100).await;
+    assert!(old.is_live());
+
+    // A second socket for the same device, without the first saying anything: what a
+    // Wi-Fi roam or an app restart looks like from the PC.
+    let mut fresh = sender(hub.addr().expect("hub addr"), Duration::from_millis(500)).await;
+    fresh
+        .connect(&id, DeviceId(PHONE), None)
+        .await
+        .expect("reconnect");
+    assert!(
+        hub.peer_for(PHONE).expect("a peer row").resumed,
+        "the new session must take the existing slot"
+    );
+    assert_eq!(hub.peers().len(), 1, "one phone, one row");
+
+    // Shorter than the hub-silence ladder, so this is about what the PC said and not
+    // about what the phone inferred from nobody speaking.
+    let until = Instant::now() + Duration::from_millis(1_500);
+    while old.is_live() && Instant::now() < until {
+        old.pump(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        old.state(),
+        SenderState::Disconnected(EndReason::Replaced),
+        "the phone that lost its slot is still claiming a stream: {:?}",
+        old.state()
+    );
+    assert_eq!(
+        old.stats().end_reason,
+        EndReason::Replaced,
+        "a taken-over session has to say so, not go quiet"
+    );
+    assert_eq!(
+        old.ui_state(),
+        UiState::Ended(EndReason::Replaced),
+        "being replaced must not read like a dropout"
+    );
+    assert!(
+        old.send_pcm(&tone(10, 440.0)).await.is_err(),
+        "audio pushed into a dropped session cannot reach anyone"
+    );
+
+    // The session that won the slot is untouched by any of it, which is the reason the
+    // farewell has to be sealed under the old key rather than shouted at the device id.
+    assert!(fresh.is_live(), "the new session must still be live");
+    stream(&mut fresh, 100).await;
+    assert!(
+        audio_at(&hub, PHONE).await > 0,
+        "the hub must hear the session that holds the slot"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
 /// The Done-when bar itself: within three seconds of the PC changing its mind, the
 /// two screens have to say the same thing, because a person is looking at both.
 #[tokio::test]
