@@ -2,9 +2,9 @@
 //! the link drifts away from the hub's, and nothing on either side notices.
 //!
 //! Every test here is written against the public API as it stands, so the failures
-//! are behavioural rather than a missing symbol. The two exceptions are deliberate and
-//! named at the test: item 7's one UI state word and item 9's one health value are new
-//! API, and their absence is the defect.
+//! are behavioural rather than a missing symbol. The exceptions are deliberate and named
+//! at the test: item 7's one UI state word, item 9's one health value and item 4's jitter
+//! figure are new API, and their absence is the defect.
 //!
 //! Each one describes what the user would have to be able to rely on: the phone may
 //! only claim what the hub has confirmed, and a pairing that is merely waiting must
@@ -1459,4 +1459,68 @@ async fn the_repair_ladder_widens_the_gap_between_handshakes() {
         total <= 5,
         "{total} new handshakes in {span:?} is a hammer, not a backoff"
     );
+}
+
+/// Item 4's field that was never added. The plan lists jitter beside loss in the heartbeat, and
+/// the hub is the only end that can measure it: uneven arrival is a fact about the stream it is
+/// hearing, not about the one this phone is sending. The status carries the loss the hub counted,
+/// the depth it is holding and the age of the newest audio, and no figure at all for how regularly
+/// any of it turned up, so a phone has nothing to publish and a log has nothing to say about a link
+/// that arrives in bursts. What is promised here is smaller than a cure: the number the PC measured
+/// reaches the view a screen reads, and a PC that has not measured it is not reporting a flat link.
+#[tokio::test]
+async fn the_phone_publishes_the_jitter_the_hub_measured() {
+    let (hub, stop) = spawn("jitter", auto()).await;
+    let mut s = sender(hub.addr().expect("hub addr"), Duration::from_millis(500)).await;
+    s.connect(&Identity::from_label("phone-jitter"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    assert!(
+        s.is_live(),
+        "a hub has to be playing this phone before it can grade how: {:?}",
+        s.state()
+    );
+
+    // The first heartbeat can only be silence about this. Nothing has reached the hub twice, and
+    // "not measured" has to stay distinguishable from "measured, and even", or a phone reports a
+    // perfect link on the strength of no observation at all.
+    let until = Instant::now() + Duration::from_millis(900);
+    while s.hub_status().is_none() && Instant::now() < until {
+        s.pump(Duration::from_millis(50)).await;
+    }
+    let first = s
+        .hub_status()
+        .expect("an auto-accepting hub heartbeats inside 500 ms of a session");
+    assert_eq!(first.jitter(), None, "no audio had been sent: {first:?}");
+    assert_eq!(
+        s.stats().hub_jitter_ms,
+        None,
+        "the phone publishes what the PC said, and the PC had not looked yet"
+    );
+
+    // A normal uplink, long enough for the hub to have pairs of arrivals to compare.
+    let until = Instant::now() + Duration::from_millis(2_500);
+    while s.stats().hub_jitter_ms.is_none() && Instant::now() < until {
+        stream(&mut s, 100).await;
+        s.pump(Duration::from_millis(50)).await;
+    }
+    let st = s
+        .hub_status()
+        .expect("the hub has been heartbeating for the whole loop");
+    let said = s.stats().hub_jitter_ms;
+    assert!(
+        matches!(said, Some(ms) if ms < 1_000),
+        "loopback audio ran for 2.5 s, the hub said {st:?}, published as {said:?}"
+    );
+
+    // A session that is gone takes its measurements with it, or the next pairing inherits a figure
+    // taken against a stream nobody is sending any more.
+    s.forget();
+    assert_eq!(
+        s.stats().hub_jitter_ms,
+        None,
+        "the number outlived the session it was measured on"
+    );
+
+    stop.store(true, Ordering::Relaxed);
 }
