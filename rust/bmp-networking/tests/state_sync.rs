@@ -1143,3 +1143,48 @@ async fn being_rejected_is_not_being_answered() {
 
     stop.store(true, Ordering::Relaxed);
 }
+
+/// Item 6's last hole, and the same class as the two above it. `Reconnecting` is a state the phone
+/// reached by inference from silence: the session key is still in hand, and a sealed heartbeat can
+/// put the claim back, so the phone is still holding a session rather than describing a finished
+/// one. The `Reject` branch spares `Live`, `Disconnected` and `Rejected` and then falls through, so
+/// anyone on the LAN can turn a dropout into "the PC would not pair with this device" with one
+/// unsigned packet, sent at the moment the phone has decided to doubt its own link.
+#[tokio::test]
+async fn a_reject_cannot_end_a_reconnect_the_phone_is_still_trying() {
+    let (hub, stop) = spawn("doubt", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-doubt"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert!(s.is_live(), "this test is about a session that started");
+
+    // Arrive at the doubtful state the honest way: the PC stops answering, and the ladder moves.
+    wire.set_mute(true);
+    let until = Instant::now() + Duration::from_millis(3_500);
+    while !matches!(s.state(), SenderState::Reconnecting) && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        s.state(),
+        SenderState::Reconnecting,
+        "the ladder has to move first, or nothing here is about a phone still holding a session"
+    );
+
+    // One packet that nobody signed, and the screen can say the PC refused a pairing.
+    wire.to_phone(&reject_packet(RejectReason::NotPaired, 0)).await;
+    let until = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        s.state(),
+        SenderState::Reconnecting,
+        "an unsigned reject ended a session the phone is still holding: {:?}",
+        s.state()
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
