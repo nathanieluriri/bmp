@@ -180,12 +180,13 @@ const List<String> healthWords = ['offline', 'weak', 'good', 'great'];
 
 /// What a link grade says to a person looking at the row.
 ///
-/// The four sentences mirror the `Health` variant docs one for one, so a
-/// screen's wording cannot drift from the bar that produced the word. An empty
-/// grade says nothing, which is the correct answer for a hub row whose first
-/// heartbeat has not gone out; any other word is one this build does not know
-/// and is passed through, as `sourceStateHint` does, so the mismatch is visible
-/// instead of smoothed into a reassuring sentence.
+/// Each sentence is the screen-facing form of one `Health` variant doc in
+/// rust/bmp-common/src/health.rs, so a word on a row can be read back against
+/// the bar that produced it. An empty grade says nothing, which is the correct
+/// answer for a hub row whose first heartbeat has not gone out; any other word
+/// is one this build does not know and is passed through, as `sourceStateHint`
+/// does, so the mismatch is visible instead of smoothed into a reassuring
+/// sentence.
 String healthHint(String health) => switch (health) {
       'offline' => 'No link to the PC.',
       'weak' => 'Something is arriving, too patchily to trust.',

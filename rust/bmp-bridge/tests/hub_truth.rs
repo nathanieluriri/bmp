@@ -123,7 +123,8 @@ async fn the_two_screens_grade_one_link_the_same_way() {
     })
     .await;
     let Some(first) = streaming else {
-        let rows: Vec<(&str, bool, bool)> = api::hub_state()
+        let hub = api::hub_state();
+        let rows: Vec<(&str, bool, bool)> = hub
             .peers
             .iter()
             .map(|p| (p.name.as_str(), p.streaming, p.stale))
