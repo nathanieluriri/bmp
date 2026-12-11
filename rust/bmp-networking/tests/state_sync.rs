@@ -128,6 +128,7 @@ struct Relay {
     mute: Arc<AtomicBool>,
     mute_up: Arc<AtomicBool>,
     saw: Arc<Mutex<Vec<Option<MsgKind>>>>,
+    sent: Arc<Mutex<Vec<Option<MsgKind>>>>,
     sock: Arc<UdpSocket>,
     phone: Arc<Mutex<Option<SocketAddr>>>,
 }
@@ -177,6 +178,18 @@ impl Relay {
             .filter(|k| **k == Some(kind))
             .count()
     }
+
+    /// How many datagrams of this kind the phone put on the wire. Recorded as the phone sends,
+    /// so it still counts when a test has blackholed the uplink: the question a probe raises is
+    /// whether the phone asked, not whether anyone bothered to answer.
+    fn sent_up(&self, kind: MsgKind) -> usize {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|k| **k == Some(kind))
+            .count()
+    }
 }
 
 async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
@@ -187,15 +200,17 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
     let mute = Arc::new(AtomicBool::new(false));
     let mute_up = Arc::new(AtomicBool::new(false));
     let saw: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
+    let sent: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
     let phone: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
 
-    let (s, d, dc, m, mu, v, p) = (
+    let (s, d, dc, m, mu, v, up, p) = (
         Arc::clone(&sock),
         Arc::clone(&drop_ready),
         Arc::clone(&drop_confirm),
         Arc::clone(&mute),
         Arc::clone(&mute_up),
         Arc::clone(&saw),
+        Arc::clone(&sent),
         Arc::clone(&phone),
     );
     tokio::spawn(async move {
@@ -220,6 +235,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
                 }
             } else {
                 *p.lock().unwrap() = Some(from);
+                up.lock().unwrap().push(kind);
                 if dc.load(Ordering::Relaxed) && kind == Some(MsgKind::PairConfirm) {
                     continue;
                 }
@@ -238,6 +254,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
         mute,
         mute_up,
         saw,
+        sent,
         sock,
         phone,
     }
@@ -997,6 +1014,176 @@ async fn a_plaintext_reject_cannot_rewrite_a_sealed_farewell() {
         s.ui_state(),
         UiState::Ended(EndReason::Kicked),
         "a refusal and a farewell are different screens, and only the sealed one is evidence"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 6's remaining clause. A plaintext `Reject` is something anyone on the LAN can send, so a
+/// live phone may not act on it, but it is still word that its session was just called unknown,
+/// and holding that until the next scheduled ping is not "doubt the link" in any useful sense.
+/// What the plan asks for instead is a probe: ask the hub now, keep the claim, read the answer.
+/// Today the branch warns and drops the packet, so a phone whose hub really has forgotten it goes
+/// on pushing audio into a dead slot for up to a second before anything it sent could say so.
+#[tokio::test]
+async fn a_forged_reject_while_live_makes_the_phone_ask() {
+    let (hub, stop) = spawn("probe", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-probe"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert!(
+        s.is_live(),
+        "there has to be a session before one can be rumoured about: {:?}",
+        s.state()
+    );
+
+    // Anchor the window on a ping the phone was due to send anyway. `beat` re-arms its own timer
+    // when it sends, and a live phone pings once a second, so from that instant the next scheduled
+    // ping is a full second away: whatever the relay sees sooner was provoked by the reject rather
+    // than by the clock. Skipping this would let the test pass on timing instead of behaviour.
+    let seen = wire.sent_up(MsgKind::Keepalive);
+    let until = Instant::now() + Duration::from_secs(3);
+    while wire.sent_up(MsgKind::Keepalive) == seen && Instant::now() < until {
+        s.pump(Duration::from_millis(50)).await;
+    }
+    assert!(
+        wire.sent_up(MsgKind::Keepalive) > seen,
+        "a live phone keeps the hub warm when nothing is wrong, or silence proves nothing"
+    );
+    let before = wire.sent_up(MsgKind::Keepalive);
+
+    wire.to_phone(&reject_packet(RejectReason::NotPaired, 0)).await;
+    let until = Instant::now() + Duration::from_millis(250);
+    while Instant::now() < until {
+        s.pump(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        wire.sent_up(MsgKind::Keepalive) > before,
+        "the phone was told its session is unknown and answered with nothing: it should ask"
+    );
+    assert!(
+        s.is_live(),
+        "a probe is a question, not an answer: a byte anyone could forge must not end it: {:?}",
+        s.state()
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// The other half of the same clause, and the reason a probe is not enough on its own. The
+/// silence ladder measures how long it is since the hub last had a chance to speak, and
+/// `apply_datagram` starts that clock for every datagram from the hub's address, including the
+/// plaintext `Reject` that the very next lines refuse to believe. A hub which has forgotten this
+/// phone does not go quiet: it answers every audio packet with an unsigned reject. So being
+/// refused is the one case where the ladder can never fire, and the phone goes on claiming a
+/// stream for a PC that says it has no such slot. That is B1's symptom with a better excuse: a
+/// rumour cannot be the evidence that a silence was only a pause.
+#[tokio::test]
+async fn being_rejected_is_not_being_answered() {
+    let (hub, stop) = spawn("rumour", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-rumour"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert!(s.is_live(), "a refusal is only a rumour during a session");
+
+    // Prove the promise before reading anything into its absence, as the wait case does: a hub
+    // that was never heartbeating says nothing all session, and that is not a dropout.
+    let until = Instant::now() + Duration::from_millis(700);
+    while wire.delivered(MsgKind::Status) == 0 && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert!(
+        wire.delivered(MsgKind::Status) > 0,
+        "the hub has to have been answering this session before its silence can mean anything"
+    );
+
+    // The PC stops saying anything sealed but keeps talking: an unsigned reject arrives about as
+    // often as a hub that no longer holds this slot would answer each audio packet.
+    wire.set_mute(true);
+    let began = Instant::now();
+    let mut last_said = Instant::now();
+    let until = began + Duration::from_millis(4_500);
+    while s.is_live() && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+        // Stop arguing once the ladder has moved the state, so this test says nothing about what a
+        // reject ought to do to a phone that is already reconnecting. That is a different question
+        // and it needs its own answer rather than being settled by whatever this loop last sent.
+        if !s.is_live() {
+            break;
+        }
+        if last_said.elapsed() >= Duration::from_millis(250) {
+            wire.to_phone(&reject_packet(RejectReason::NotPaired, 0)).await;
+            last_said = Instant::now();
+        }
+    }
+    let took = began.elapsed();
+
+    assert!(
+        !s.is_live(),
+        "rejects kept refreshing the silence clock: the phone still says {:?} after {took:?}",
+        s.state()
+    );
+    assert_eq!(
+        s.state(),
+        SenderState::Reconnecting,
+        "only a sealed message may say refused, a plaintext one may only cause doubt: {:?}",
+        s.state()
+    );
+    assert!(
+        took < Duration::from_millis(3_500),
+        "the plan demotes after two seconds of no status; this took {took:?}"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 6's last hole, and the same class as the two above it. `Reconnecting` is a state the phone
+/// reached by inference from silence: the session key is still in hand, and a sealed heartbeat can
+/// put the claim back, so the phone is still holding a session rather than describing a finished
+/// one. The `Reject` branch spares `Live`, `Disconnected` and `Rejected` and then falls through, so
+/// anyone on the LAN can turn a dropout into "the PC would not pair with this device" with one
+/// unsigned packet, sent at the moment the phone has decided to doubt its own link.
+#[tokio::test]
+async fn a_reject_cannot_end_a_reconnect_the_phone_is_still_trying() {
+    let (hub, stop) = spawn("doubt", auto()).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(400)).await;
+    s.connect(&Identity::from_label("phone-doubt"), DeviceId(PHONE), None)
+        .await
+        .expect("pair");
+    stream(&mut s, 100).await;
+    assert!(s.is_live(), "this test is about a session that started");
+
+    // Arrive at the doubtful state the honest way: the PC stops answering, and the ladder moves.
+    wire.set_mute(true);
+    let until = Instant::now() + Duration::from_millis(3_500);
+    while !matches!(s.state(), SenderState::Reconnecting) && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        s.state(),
+        SenderState::Reconnecting,
+        "the ladder has to move first, or nothing here is about a phone still holding a session"
+    );
+
+    // One packet that nobody signed, and the screen can say the PC refused a pairing.
+    wire.to_phone(&reject_packet(RejectReason::NotPaired, 0)).await;
+    let until = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        s.state(),
+        SenderState::Reconnecting,
+        "an unsigned reject ended a session the phone is still holding: {:?}",
+        s.state()
     );
 
     stop.store(true, Ordering::Relaxed);
