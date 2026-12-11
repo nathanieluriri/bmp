@@ -1396,7 +1396,7 @@ impl Hub {
                     s.heartbeat(ep.as_deref()).map(|p| (addr, p))
                 })
                 .collect();
-            let out: Vec<(u32, [u8; 8], Option<Vec<u8>>, PeerKey)> = inner
+            let mut out: Vec<(u32, [u8; 8], EndReason, Option<Vec<u8>>, PeerKey)> = inner
                 .slots
                 .iter_mut()
                 .filter(|s| {
@@ -1422,11 +1422,46 @@ impl Hub {
                     (
                         s.source_id,
                         s.info.device_id,
+                        reason,
                         s.farewell(reason),
                         s.key,
                     )
                 })
                 .collect();
+            // The approval row and the session behind it are one pairing, so they have
+            // to end together. A phone waiting for Allow pings every 250 ms, which keeps
+            // `last_rx` fresh, so the silence ladder above is never going to fire here:
+            // the pending clock is the only thing that can end this pairing, and until now
+            // it only threw the row away. That left the phone reporting a pairing the PC
+            // had already forgotten, holding an engine slot nobody would ever approve.
+            let unanswered: Vec<[u8; 8]> = inner
+                .pending
+                .iter()
+                .filter(|(_, p| p.established_at.elapsed() >= self.cfg.pending_ttl))
+                .map(|(d, _)| *d)
+                .collect();
+            for dev in unanswered {
+                // Already sealed by the ladder above; don't say it twice.
+                if out.iter().any(|(_, seen, ..)| *seen == dev) {
+                    continue;
+                }
+                let Some(s) = inner.slots.iter_mut().find(|s| s.info.device_id == dev) else {
+                    continue;
+                };
+                // Accepting removes the pending row, so an accepted slot here means some
+                // future path forgot to. Expiring a live session on a row-staleness bug
+                // would be worse than the silence being fixed here.
+                if s.accepted {
+                    continue;
+                }
+                out.push((
+                    s.source_id,
+                    dev,
+                    EndReason::Expired,
+                    s.farewell(EndReason::Expired),
+                    s.key,
+                ));
+            }
             inner
                 .pending
                 .retain(|_, p| p.established_at.elapsed() < self.cfg.pending_ttl);
@@ -1440,8 +1475,8 @@ impl Hub {
         for (addr, packet) in beats {
             self.send(packet, addr);
         }
-        for (id, dev, goodbye, key) in expired {
-            log::info!("bmp hub: a source timed out; releasing its slot");
+        for (id, dev, reason, goodbye, key) in expired {
+            log::info!("bmp hub: {}; releasing its slot", reason.as_str());
             if let Some(p) = goodbye {
                 self.send(p, key.addr);
             }
