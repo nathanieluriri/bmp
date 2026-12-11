@@ -444,6 +444,87 @@ async fn a_candidate_that_ages_out_is_told_rather_than_refused() {
     stop.store(true, Ordering::Relaxed);
 }
 
+/// Item 6's other half, and the PC-restart row of "Done when". A phone waiting for a human is
+/// exempt from the silence ladder, because `note_silence` returns unless the state is already
+/// `Live` (sender.rs:652). So when the PC is killed or rebooted mid-wait, the phone goes on
+/// printing "waiting for approval" and a 6 digit code for a machine that is no longer there to
+/// read either, and nothing can ever change the screen. This phone *was* being answered: the hub
+/// advertises `CAP_STATUS` and heartbeats a pending slot, so the silence is a promise broken
+/// rather than an absence of information, and the phone is entitled to say so.
+#[tokio::test]
+async fn a_waiting_phone_whose_pc_stops_answering_says_so() {
+    let (hub, stop) = spawn("losthub", HubConfig::loopback(0)).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    let mut s = sender(wire.addr, Duration::from_millis(300)).await;
+    s.connect(&Identity::from_label("phone-losthub"), DeviceId(PHONE), None)
+        .await
+        .expect("handshake");
+    assert_eq!(s.state(), SenderState::AwaitingHub);
+    assert_eq!(s.ui_state(), UiState::WaitingForApproval);
+
+    // Prove the promise first, so the silence later is evidence rather than a gap in what
+    // this hub ever promised. Without this, the test would be asking a phone to guess.
+    let until = Instant::now() + Duration::from_millis(700);
+    while wire.delivered(MsgKind::Status) == 0 && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert!(
+        wire.delivered(MsgKind::Status) > 0,
+        "the hub has to have been heartbeating this pending slot"
+    );
+
+    // The PC goes away without saying anything: killed, rebooted, asleep, walked out of
+    // range. The uplink stays, so the pairing is genuinely still there, unreachable.
+    wire.set_mute(true);
+    let until = Instant::now() + Duration::from_secs(3);
+    while matches!(s.state(), SenderState::AwaitingHub) && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert!(
+        !matches!(s.state(), SenderState::AwaitingHub),
+        "3 s without one answer and the phone is still waiting for a human: {:?}",
+        s.state()
+    );
+    assert_eq!(
+        s.ui_state(),
+        UiState::Reconnecting,
+        "the screen has to say the PC cannot be seen, not that somebody must press Allow"
+    );
+    assert!(
+        !s.ui_state().shows_pairing_code(),
+        "a code is only worth printing while there is a PC to show it to"
+    );
+
+    // The PC comes back. The row was never dropped, so the wait resumes rather than turning
+    // into a second pairing that a person would have to approve twice.
+    wire.set_mute(false);
+    let until = Instant::now() + Duration::from_secs(3);
+    while !matches!(s.state(), SenderState::AwaitingHub) && Instant::now() < until {
+        s.pump(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        s.state(),
+        SenderState::AwaitingHub,
+        "a phone that lost a waiting PC and heard from it again must go back to waiting: {:?}",
+        s.state()
+    );
+    assert_eq!(
+        hub.pending().len(),
+        1,
+        "the PC still has to hold the one row this phone is waiting on"
+    );
+
+    let dev = hub.pending()[0].0;
+    hub.accept(dev.0);
+    assert!(
+        s.wait_for_ready().await.expect("ready"),
+        "a resumed wait has to be as good as one that never dropped"
+    );
+    assert!(s.is_live());
+
+    stop.store(true, Ordering::Relaxed);
+}
+
 /// B3. `Ready` is one UDP datagram. If it is lost, the pairing is stranded unless
 /// the phone asks again and the hub answers a repeat confirmation.
 #[tokio::test]
