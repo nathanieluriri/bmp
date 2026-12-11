@@ -261,8 +261,9 @@ pub struct Sender {
     /// rejects every audio packet, and answering each of those with a ping of our own would
     /// turn its own silence into a flood.
     probe_due: bool,
-    /// When we last heard anything at all from the hub.
-    last_rx: Option<Instant>,
+    /// When the hub last said something only the hub could say. Not the last datagram from its
+    /// address: a stranger can send those, and one of them can say "no".
+    last_auth: Option<Instant>,
     /// The hub's latest heartbeat, for the screens to show what the PC sees.
     status: Option<Status>,
     /// Our own graded view of this link. The word a screen prints, capped by what the PC
@@ -289,7 +290,7 @@ impl Sender {
             last_confirm: None,
             last_ping: Instant::now(),
             probe_due: false,
-            last_rx: None,
+            last_auth: None,
             status: None,
             health: HealthTracker::default(),
             last_grade: None,
@@ -342,7 +343,7 @@ impl Sender {
     /// heard from it at all. A phone that believes it is live but has heard nothing
     /// is the case the UI must not report as success.
     pub fn hub_age(&self) -> Option<Duration> {
-        self.last_rx.map(|t| t.elapsed())
+        self.last_auth.map(|t| t.elapsed())
     }
 
     /// The hub's latest heartbeat, once one has arrived. `None` means the PC has said
@@ -403,7 +404,7 @@ impl Sender {
             audio_age_ms: seen.map(|s| s.audio_age_ms).unwrap_or(u32::MAX),
             rtt_ms: None,
             peer_speaking: self
-                .last_rx
+                .last_auth
                 .map(|t| t.elapsed() < HUB_SILENT)
                 .unwrap_or(false),
         };
@@ -660,7 +661,7 @@ impl Sender {
         if !promises_status {
             return;
         }
-        let age = match self.last_rx {
+        let age = match self.last_auth {
             Some(t) => t.elapsed(),
             None => return,
         };
@@ -723,7 +724,6 @@ impl Sender {
         if from != self.cfg.hub {
             return HubMsg::Ignored; // someone else's traffic, or a spoofed source address
         }
-        self.last_rx = Some(Instant::now());
         let Ok(h) = decode_header(bytes) else {
             return HubMsg::Ignored;
         };
@@ -776,7 +776,14 @@ impl Sender {
         let Ok((hdr, payload)) = opened else {
             return HubMsg::Ignored;
         };
-        // It opened, so the header inside is authentic and its kind is the real one.
+        // It opened, so whoever sent it holds the session key: the only proof this end has that
+        // the PC is still the PC, and so the only thing the silence ladder may measure. A
+        // plaintext `Reject` from the same address proves nothing of the kind, and a hub which has
+        // forgotten this slot does not go quiet, it refuses every audio packet. Counting those as
+        // news let a phone claim a stream forever while being turned away on every send. A stale
+        // open still counts, since a replay is made by the real hub or by nobody.
+        self.last_auth = Some(Instant::now());
+        // And the kind inside is the real one, because the seal covers the header.
         let Ok(inner) = MsgKind::from_u8(hdr.kind) else {
             return HubMsg::Ignored;
         };
@@ -980,7 +987,7 @@ impl Sender {
         self.send = SendSeq::for_source();
         self.guard = ReplayGuard::for_phone();
         self.last_confirm = None;
-        self.last_rx = None;
+        self.last_auth = None;
         self.probe_due = false;
         self.status = None;
         self.health.reset();
