@@ -148,20 +148,28 @@ String peerStatus(PeerDto p) {
 /// Whether the hub screen should show an "Allow" button for this peer.
 bool peerNeedsDecision(PeerDto p) => !p.accepted;
 
-/// What the sender's state string means to a person holding a phone.
+/// What the phone's one state word means to a person holding the phone.
+///
+/// The keys are item 7's vocabulary: `UiState::as_str` in rust/bmp-networking/src/sender.rs,
+/// which is the only set of words a screen may print. The sender's own states (verifying, live,
+/// disconnected, rejected, lost) are its machinery and never reach this map, because each one is
+/// a claim about the transport that the PC has not confirmed.
 String sourceStateHint(String state) => switch (state) {
       'idle' => 'Not connected.',
       'connecting' => 'Saying hello to the PC…',
-      'verifying' => 'Compare the code on both screens, then continue.',
+      'comparing code' => 'Compare the code on both screens, then continue.',
       'waiting for approval' => 'Waiting for someone to press Allow on the PC.',
-      'live' => 'Streaming.',
-      'lost' => 'The PC stopped answering.',
-      'rejected' => 'The PC refused this pairing.',
+      'connected' => 'Paired. The PC has not said it can hear you yet.',
+      'streaming' => 'Streaming.',
+      'reconnecting' => 'The PC went quiet. This phone is asking again.',
+      'refused' => 'The PC refused this pairing.',
+      'ended' => 'The PC ended this pairing.',
       _ => state,
     };
 
-/// True when a source is sending audio the hub can play.
-bool isLive(String state) => state == 'live';
+/// True only while the PC reports it is hearing this phone. Not a transport flag: a paired
+/// phone that has captured nothing is 'connected', and must not be drawn as streaming.
+bool isLive(String state) => state == 'streaming';
 
 /// A short, stable label for a device dropdown entry.
 String deviceLabel(DeviceDto d) => d.usable

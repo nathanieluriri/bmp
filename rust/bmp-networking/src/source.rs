@@ -71,7 +71,8 @@ pub struct SourceView {
     pub stats: SenderStats,
     /// The one word the UI prints, derived from the sender's state and the hub's heartbeat.
     pub ui: UiState,
-    /// This phone's grade of the link, capped by whatever the PC said about it.
+    /// This phone's grade of the link, capped by whatever the PC said about it, and `Offline`
+    /// whenever the word above says there is no session to grade. See [`graded`].
     pub health: Health,
     /// The 6 digit pairing code, empty until keys are derived.
     pub sas: String,
@@ -288,11 +289,27 @@ fn settled(sender: &Sender) -> bool {
     )
 }
 
+/// The grade a published row may carry, which is not always the tracker's.
+///
+/// Item 9. `Sender::forget` resets the health tracker, and a reset lands on `Weak` - the honest
+/// default for a session that has not been read yet, because before a first heartbeat "offline"
+/// would be a claim about a peer nobody has asked about. Past an ending the same word is the lie
+/// in the other direction: a link that exists and is merely poor, printed next to "refused". The
+/// three words that mean nothing is streaming here therefore carry the grade that agrees with
+/// them, which is the same answer `owner_gone` gives a source whose task died. A stopped phone
+/// and a dead one must not report two different nothings.
+fn graded(sender: &Sender) -> Health {
+    match sender.ui_state() {
+        UiState::Idle | UiState::Refused(_) | UiState::Ended(_) => Health::Offline,
+        _ => sender.health(),
+    }
+}
+
 fn publish(inner: &Inner, sender: &mut Sender) {
     let snap = SourceView {
         stats: sender.stats().clone(),
         ui: sender.ui_state(),
-        health: sender.health(),
+        health: graded(sender),
         sas: sender.sas(),
         datagram_bytes: sender.datagram_bytes() as u32,
         error: held(&inner.error).clone(),
@@ -309,6 +326,20 @@ fn give_up(inner: &Arc<Inner>, sender: &mut Sender, why: &str) {
     }
     log::warn!("bmp source: {why}");
     publish(inner, sender);
+}
+
+/// Keep the answer on screen after the session it answered is gone.
+///
+/// Item 7: a refusal or a closing is the PC's own word about this phone, and it stays true when
+/// the task that heard it finishes. `forget` has to clear the session numbers, which takes the
+/// sender's state (and with it the derived word) back to `Idle`, so the verdict is put back
+/// afterwards rather than preserved by leaving a dead session in place. `owner_gone` keeps the
+/// same two words for the same reason: without this, a denied phone rests on "idle" and nobody
+/// is ever told the PC said no.
+fn keep_verdict(inner: &Arc<Inner>, verdict: UiState) {
+    if matches!(verdict, UiState::Refused(_) | UiState::Ended(_)) {
+        held(&inner.snap).ui = verdict;
+    }
 }
 
 /// Take the block that is next due, or `None` if nothing has been captured yet.
@@ -374,9 +405,13 @@ async fn run(
     // The cost is bounded by the caller's own `handshake_timeout`, and past that the hub has
     // heard nothing from us, so there is usually no row to clear anyway.
     if let Err(e) = sender.connect(&id, device_id, record.as_ref()).await {
+        // A handshake can be refused rather than merely unanswered - a hub that will not encrypt,
+        // or one too old for this pairing - and that verdict belongs on the screen.
+        let verdict = sender.ui_state();
         give_up(&inner, &mut sender, &format!("pairing failed: {e}"));
         sender.forget();
         publish(&inner, &mut sender);
+        keep_verdict(&inner, verdict);
         return;
     }
     publish(&inner, &mut sender);
@@ -387,6 +422,13 @@ async fn run(
     // and a screen polling this task always gets a snapshot younger than a tick.
     while !stopped(&inner) && !settled(&sender) && began.elapsed() < patience {
         sender.pump(Duration::ZERO).await;
+        // The wait is published every tick; an answer is not. A verdict needs two fields to mean
+        // what it says - the word, and the reason in `error` - and only the path below writes
+        // the reason, so publishing a settled state from here would show a bare refusal for a
+        // tick before the sentence arrives with it.
+        if settled(&sender) && !sender.is_live() {
+            break;
+        }
         publish(&inner, &mut sender);
         tokio::time::sleep(TICK).await;
     }
@@ -398,6 +440,7 @@ async fn run(
         // The wait ended without a stream, and which reason it was matters to the person holding
         // the phone: "the PC said no" is a different screen from "nobody answered".
         let state = sender.state();
+        let verdict = sender.ui_state();
         let why = match state {
             SenderState::Rejected(r) => format!("the PC refused the pairing: {}", r.as_str()),
             SenderState::Disconnected(r) => format!("the PC ended the pairing: {}", r.as_str()),
@@ -417,6 +460,7 @@ async fn run(
         } else {
             sender.forget();
             publish(&inner, &mut sender);
+            keep_verdict(&inner, verdict);
         }
         return;
     }

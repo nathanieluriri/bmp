@@ -262,10 +262,14 @@ impl Default for SourceStartDto {
 #[derive(Debug, Clone, Default)]
 pub struct SourceStateDto {
     pub running: bool,
-    /// idle | connecting | verifyingSas | awaitingHub | live | lost | rejected:*
+    /// One of item 7's screen words: idle | connecting | comparing code | waiting for approval |
+    /// connected | streaming | reconnecting | refused | ended. It is the owner task's `UiState`,
+    /// not the sender's state, so a screen cannot print a claim the PC has not confirmed.
+    /// `searching` is not here: that is discovery, and this row already has a hub.
     pub state: String,
     pub hub: String,
     pub fingerprint: String,
+    /// The 6 digit code, present only while there is something to compare it against.
     pub sas: String,
     pub codec: String,
     pub stream_id: u32,
@@ -1146,12 +1150,23 @@ pub fn source_state() -> SourceStateDto {
 /// Flatten what the owner task published into the one row Dart reads.
 fn state_dto(view: &SourceView, hub: &str) -> SourceStateDto {
     let st = &view.stats;
+    // Item 7: two fields here are about what a person may conclude rather than what the
+    // transport is doing, so both come off `ui` and not off the sender. The word is the UI's
+    // own, and the pairing code travels with it: `UiState::shows_pairing_code` already decided
+    // when a code is worth comparing, and deciding it again here is how the two get out of
+    // step. The view itself keeps carrying the code, because a code is a fact about the session
+    // rather than a claim about it, and `Sender::sas` is what the CLI prints mid-handshake.
+    let code = if view.ui.shows_pairing_code() {
+        view.sas.clone()
+    } else {
+        String::new()
+    };
     SourceStateDto {
         running: !matches!(st.state, SenderState::Idle),
-        state: st.state.as_str().to_string(),
+        state: view.ui.as_str().to_string(),
         hub: hub.to_string(),
         fingerprint: st.hub_fingerprint.clone(),
-        sas: view.sas.clone(),
+        sas: code,
         codec: st.codec.map(|c| c.as_str().to_string()).unwrap_or_default(),
         stream_id: st.stream_id,
         datagram_bytes: view.datagram_bytes,
@@ -1181,6 +1196,9 @@ pub async fn stop_source() -> Result<SourceStateDto, String> {
     let mut out = state_dto(&rt.handle.snapshot(), &rt.hub);
     out.running = false;
     out.state = "idle".into();
+    // Nothing is waiting on this code any more, and a row that says "idle" while carrying a
+    // pairing code promises a wait that is not happening.
+    out.sas.clear();
     drop(rt);
     Ok(out)
 }

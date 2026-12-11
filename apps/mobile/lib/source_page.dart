@@ -98,10 +98,13 @@ class _SourcePageState extends State<SourcePage> {
     });
   }
 
-  /// Leaving "live" means there is nothing to send, so stop capturing rather than
-  /// draining a buffer nobody is reading.
+  /// Leaving the session means there is nothing to send, so stop capturing rather than draining
+  /// a buffer nobody is reading. The gate is the session and not the state word: "connected" is
+  /// what a paired phone says until the PC confirms its audio, and that is precisely the moment
+  /// a person has to be allowed to start capturing. Gating on "streaming" here would guarantee
+  /// it never turns true.
   void _onSourceChanged() {
-    if (!widget.source.live && _capturing) {
+    if (!widget.source.started && _capturing) {
       unawaited(_stopCapture());
     }
     if (mounted) {
@@ -382,7 +385,7 @@ class _SourcePageState extends State<SourcePage> {
                   const SizedBox(height: 8),
                   FilledButton.tonalIcon(
                     key: const Key('grant'),
-                    onPressed: !_capturing && source.live
+                    onPressed: !_capturing && source.started
                         ? _startCapture
                         : (_capturing ? _stopCapture : null),
                     icon: Icon(_capturing ? Icons.stop : Icons.graphic_eq),

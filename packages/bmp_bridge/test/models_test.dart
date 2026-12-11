@@ -54,20 +54,33 @@ void main() {
 
   group('source state', () {
     test('every state the Rust side can report has an explanation', () {
-      // Keep this list in step with SenderState::as_str in bmp-networking.
+      // Keep this list in step with UiState::as_str in bmp-networking. Item 7 gives a screen
+      // exactly one set of words, and this is it.
       const states = [
         'idle',
         'connecting',
-        'verifying',
+        'comparing code',
         'waiting for approval',
-        'live',
-        'rejected',
-        'lost',
+        'connected',
+        'streaming',
+        'reconnecting',
+        'refused',
+        'ended',
       ];
       for (final s in states) {
         expect(sourceStateHint(s), isNot(s), reason: '$s needs a message');
       }
-      expect(isLive('live'), isTrue);
+      // The sender's own states are machinery. If one of these ever reaches Dart the row came
+      // from the transport rather than from the UI enum, so it gets no friendly sentence here.
+      const machinery = ['live', 'verifying', 'rejected', 'disconnected', 'lost'];
+      for (final word in machinery) {
+        expect(sourceStateHint(word), word,
+            reason: '$word belongs to the sender, not to the screen');
+      }
+      // Streaming is the PC's confirmation that it hears this phone, so the quiet word for a
+      // paired-but-silent session must not read as live.
+      expect(isLive('streaming'), isTrue);
+      expect(isLive('connected'), isFalse);
       expect(isLive('waiting for approval'), isFalse);
     });
 

@@ -76,11 +76,38 @@ void main() {
     );
     await src.connect('192.168.1.10');
     src.startPolling();
-    backend.sourceStateValue = fakeSourceState(state: 'live');
+    backend.sourceStateValue = fakeSourceState(state: 'streaming');
     await Future<void>.delayed(const Duration(milliseconds: 60));
     src.stopPolling();
     expect(src.live, isTrue);
     expect(src.hint, 'Streaming.');
+  });
+
+  test('a quiet pairing is not live, but still sends audio', () async {
+    // Item 7's trap: "streaming" needs the PC to confirm audio, and nothing can be confirmed
+    // until the phone is capturing. The word must therefore not gate the audio path.
+    await src.connect('192.168.1.10');
+    backend.sourceStateValue =
+        fakeSourceState(running: true, state: 'connected');
+    src.refresh();
+    expect(src.started, isTrue);
+    expect(src.live, isFalse);
+    expect(src.hint, contains('has not said it can hear you'));
+    src.feed(List.filled(960, 0.1));
+    expect(backend.calls, contains('pushPcm:960'));
+  });
+
+  test('a refused pairing carries the reason, not only the word', () async {
+    await src.connect('192.168.1.10');
+    backend.sourceStateValue = fakeSourceState(
+      running: false,
+      state: 'refused',
+      error: 'the PC refused the pairing: not paired',
+    );
+    src.refresh();
+    expect(src.live, isFalse);
+    expect(src.reason, 'the PC refused the pairing: not paired');
+    expect(src.hint, 'the PC refused the pairing: not paired');
   });
 
   test('browse returns the hub the bridge discovered', () async {
