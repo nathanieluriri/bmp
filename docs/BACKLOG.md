@@ -30,6 +30,13 @@ it today so whoever picks it up knows where to switch the control back on.
 - The phone's Advanced counters do not show the hub's `loss_bp` for this uplink; the phone cannot see its own downlink loss, so the figure would have to come back over the control channel.
 - `audio_age_ms` and `jitter_ms` stay off the PC row. The row prints the grade the hub sealed from them (`health`); raw inputs belong on a diagnostics pane nobody has designed.
 
+## What the log file does not do yet
+
+- `bmp-cli` still logs through `env_logger` to its own stderr and writes no file; `init_logging` is only called by the two apps.
+- The phone shares the log by copying its tail to the clipboard, because this build has no file picker or share sheet. An export button needs one.
+- The PC copies the log next to the store file rather than asking for a folder; a directory picker is a window this app does not own.
+- A line still in the writer's queue is not in an export. That is the price of a writer the audio path never waits for.
+
 ## Known gaps carried from INTEGRATION.md section 9
 
 - `BmpOutputDevice.kind` chooses its icon by matching the device name, so an unusually named endpoint gets the generic speaker glyph.

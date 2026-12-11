@@ -458,6 +458,8 @@ class BmpPcModel {
     this.clipped = 0,
     this.recording = false,
     this.recordedLabel = '',
+    this.logPath = '',
+    this.logNote = '',
     this.settings = const BmpPcSettings(),
     this.features = const BmpPcFeatures(),
   });
@@ -522,6 +524,14 @@ class BmpPcModel {
   final int clipped;
   final bool recording;
   final String recordedLabel;
+
+  /// Where this process writes its log, empty when it could not open one. The
+  /// debug switch only appears with a file behind it.
+  final String logPath;
+
+  /// What the last export did, in one sentence: where the copy went, or why it
+  /// did not. Empty until a person asks.
+  final String logNote;
   final BmpPcSettings settings;
   final BmpPcFeatures features;
 
@@ -573,6 +583,8 @@ class BmpPcModel {
     int? clipped,
     bool? recording,
     String? recordedLabel,
+    String? logPath,
+    String? logNote,
     BmpPcSettings? settings,
     BmpPcFeatures? features,
     /// Back to the Windows default: choosing "no particular device" is a real
@@ -613,6 +625,8 @@ class BmpPcModel {
       clipped: clipped ?? this.clipped,
       recording: recording ?? this.recording,
       recordedLabel: recordedLabel ?? this.recordedLabel,
+      logPath: logPath ?? this.logPath,
+      logNote: logNote ?? this.logNote,
       settings: settings ?? this.settings,
       features: features ?? this.features,
     );
@@ -651,6 +665,8 @@ class BmpPcActions {
     this.onSettingsChanged,
     this.onCopyAddress,
     this.onToggleRecording,
+    this.onCopyLogPath,
+    this.onExportLog,
   });
 
   final VoidCallback? onStart;
@@ -687,4 +703,8 @@ class BmpPcActions {
   final void Function(BmpPcSettings settings)? onSettingsChanged;
   final VoidCallback? onCopyAddress;
   final VoidCallback? onToggleRecording;
+
+  /// Put the log's path on the clipboard, and copy the log next to the store file.
+  final VoidCallback? onCopyLogPath;
+  final VoidCallback? onExportLog;
 }

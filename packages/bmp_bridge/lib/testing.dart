@@ -385,6 +385,46 @@ class FakeBmpBackend implements BmpBackend {
 
   @override
   bool backendAvailable() => true;
+
+  /// Where the fake says its log lives. Empty until `initLogging` is called, which is how a
+  /// test can cover a backend that has no file to show.
+  String logPathValue = '';
+
+  /// Whether the fake's debug switch worked, so a test can assert the screen only offers it
+  /// when there is a log behind it.
+  bool debugLogValue = false;
+
+  /// Set to make `exportLog` fail the way a full disk does.
+  bool exportFails = false;
+
+  @override
+  String initLogging(String dir) {
+    calls.add('initLogging:$dir');
+    final folder = dir.isEmpty ? '/tmp' : dir;
+    return logPathValue = '$folder/bmp.log';
+  }
+
+  @override
+  String logPath() => logPathValue;
+
+  @override
+  String exportLog(String destDir) {
+    calls.add('exportLog:$destDir');
+    _maybeThrow('exportLog');
+    if (exportFails || logPathValue.isEmpty) {
+      throw StateError('no log file to export');
+    }
+    return '$destDir/bmp.log';
+  }
+
+  @override
+  bool setDebugLog(bool on) {
+    calls.add('setDebugLog:$on');
+    if (logPathValue.isEmpty) {
+      return false;
+    }
+    return debugLogValue = on;
+  }
 }
 
 extension on HubStateDto {

@@ -240,7 +240,12 @@ final List<BmpPhoneStage> bmpPhoneStages = [
   ),
   BmpPhoneStage(
     'Settings',
-    const BmpPhoneModel(pane: BmpPane.settings, lastPc: deskPc, settings: baseSettings),
+    const BmpPhoneModel(
+      pane: BmpPane.settings,
+      lastPc: deskPc,
+      settings: baseSettings,
+      logPath: '/data/user/0/local.bmp.bmp_mobile/cache/bmp.log',
+    ),
   ),
   BmpPhoneStage(
     'Advanced',
@@ -253,6 +258,8 @@ final List<BmpPhoneStage> bmpPhoneStages = [
       bytesLabel: '3.1 MB',
       drops: 12,
       backlogMs: 140,
+      logPath: '/data/user/0/local.bmp.bmp_mobile/cache/bmp.log',
+      logNote: 'Copied 14 kB of text.',
     ),
     note: 'a hold button for the destructive thing',
   ),
@@ -314,6 +321,8 @@ BmpPhoneActions bmpPreviewActions(BmpPhoneModel m, void Function(BmpPhoneModel) 
     onOpenAdvanced: () => set(m.copyWith(pane: BmpPane.advanced)),
     onOpenGallery: () => set(m.copyWith(pane: BmpPane.gallery)),
     onBack: () => set(m.copyWith(pane: BmpPane.home)),
+    onCopyLogPath: () => set(m.copyWith(logNote: 'Copied the path.')),
+    onCopyLogText: () => set(m.copyWith(logNote: 'Copied 14 kB of text.')),
     onSettingsChanged: (next) => set(m.copyWith(settings: next)),
     onForgetPc: (pc) => set(m.copyWith(forgetPc: true, searched: true)),
   );

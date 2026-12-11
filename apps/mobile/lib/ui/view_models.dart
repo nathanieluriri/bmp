@@ -307,6 +307,8 @@ class BmpPhoneModel {
     this.codecLabel = '',
     this.datagram = 0,
     this.drops = 0,
+    this.logPath = '',
+    this.logNote = '',
     this.settings = const BmpPhoneSettings(),
     this.features = const BmpPhoneFeatures(),
   });
@@ -365,6 +367,14 @@ class BmpPhoneModel {
   final String codecLabel;
   final int datagram;
   final int drops;
+
+  /// Where this phone writes its log, empty when it could not open one. The debug
+  /// switch only appears with a file behind it.
+  final String logPath;
+
+  /// What the last share did, in one sentence: where the copy went, or why it did
+  /// not. Empty until a person asks.
+  final String logNote;
   final BmpPhoneSettings settings;
   final BmpPhoneFeatures features;
 
@@ -406,6 +416,8 @@ class BmpPhoneModel {
     String? codecLabel,
     int? datagram,
     int? drops,
+    String? logPath,
+    String? logNote,
     BmpPhoneSettings? settings,
     BmpPhoneFeatures? features,
     /// The code, the PC's name and every complaint belonged to the attempt that
@@ -443,6 +455,8 @@ class BmpPhoneModel {
       codecLabel: codecLabel ?? this.codecLabel,
       datagram: datagram ?? this.datagram,
       drops: drops ?? this.drops,
+      logPath: logPath ?? this.logPath,
+      logNote: logNote ?? this.logNote,
       settings: settings ?? this.settings,
       features: features ?? this.features,
     );
@@ -473,6 +487,8 @@ class BmpPhoneActions {
     this.onBack,
     this.onSettingsChanged,
     this.onForgetPc,
+    this.onCopyLogPath,
+    this.onCopyLogText,
   });
 
   final VoidCallback? onSearch;
@@ -493,4 +509,9 @@ class BmpPhoneActions {
   final VoidCallback? onBack;
   final void Function(BmpPhoneSettings settings)? onSettingsChanged;
   final void Function(BmpFoundPc pc)? onForgetPc;
+
+  /// Put the log's path on the clipboard, and put the log itself there so it can
+  /// be pasted into a bug report. A phone has no folder a person can browse.
+  final VoidCallback? onCopyLogPath;
+  final VoidCallback? onCopyLogText;
 }

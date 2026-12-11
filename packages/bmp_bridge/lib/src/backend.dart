@@ -97,6 +97,23 @@ abstract class BmpBackend {
   String codecs();
 
   bool backendAvailable();
+
+  // -- log file --
+
+  /// Starts this process's log file and returns where it is. An empty [dir] picks the first
+  /// folder this process may write in. Calling it again changes nothing and answers the same.
+  String initLogging(String dir);
+
+  /// Where the log file is, or the empty string when this process has none.
+  String logPath();
+
+  /// Copies the log and its rotations into [destDir] and returns the copy of the live
+  /// file. Throws when there is nothing to copy, so a screen can say so.
+  String exportLog(String destDir);
+
+  /// Turns the pairing chatter in the log on and off. Answers false when there is no log
+  /// to write to, which is what a screen needs before it offers the switch.
+  bool setDebugLog(bool on);
 }
 
 /// The real backend: forwards to the generated FFI calls.
@@ -166,4 +183,16 @@ class FrbBmpBackend implements BmpBackend {
 
   @override
   bool backendAvailable() => frb.backendAvailable();
+
+  @override
+  String initLogging(String dir) => frb.initLogging(dir: dir);
+
+  @override
+  String logPath() => frb.logPath();
+
+  @override
+  String exportLog(String destDir) => frb.exportLog(destDir: destDir);
+
+  @override
+  bool setDebugLog(bool on) => frb.setDebugLog(on_: on);
 }

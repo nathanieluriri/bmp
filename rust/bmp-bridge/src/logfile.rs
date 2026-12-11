@@ -242,15 +242,51 @@ fn start(dir: &str) -> Sink {
     }
 }
 
-/// An empty `dir` is the per-user default, the same one the peer store uses.
+/// An empty `dir` is the first folder this process is allowed to write in, which
+/// is not the same folder on a phone as on a PC.
 fn file_for(dir: &str) -> PathBuf {
-    let mut path = if dir.is_empty() {
-        std::env::temp_dir()
-    } else {
-        PathBuf::from(dir)
+    let named = |base: PathBuf| {
+        let mut path = base;
+        path.push(FILE);
+        path
     };
-    path.push(FILE);
-    path
+    if !dir.is_empty() {
+        return named(PathBuf::from(dir));
+    }
+    for base in default_dirs() {
+        if fs::create_dir_all(&base).is_ok() {
+            return named(base);
+        }
+    }
+    named(std::env::temp_dir())
+}
+
+/// Folders worth writing into when nobody named one, in order of preference.
+///
+/// Android gives an app process no usable `TMPDIR`, so the package's own cache
+/// folder is taken from `/proc/self/cmdline`. The app owns that directory, so it
+/// is the one place a phone is sure to be allowed to keep a log.
+fn default_dirs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(pkg) = package_name() {
+        for root in ["/data/user/0", "/data/data"] {
+            out.push(Path::new(root).join(pkg.as_str()).join("cache"));
+        }
+    }
+    out.push(std::env::temp_dir());
+    out
+}
+
+/// The Android package this process belongs to, which is also argv[0] there. A
+/// desktop process names its binary in the same file, and a binary name with a
+/// slash in it is not a folder anybody should be making.
+fn package_name() -> Option<String> {
+    let raw = fs::read("/proc/self/cmdline").ok()?;
+    let end = raw.iter().position(|byte| *byte == 0).unwrap_or(raw.len());
+    let name = String::from_utf8_lossy(&raw[..end]).trim().to_string();
+    let looks_like_package =
+        name.contains('.') && !name.contains('/') && !name.contains(' ');
+    looks_like_package.then_some(name)
 }
 
 /// The writer, on its own thread.

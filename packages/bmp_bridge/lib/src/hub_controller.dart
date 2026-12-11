@@ -85,6 +85,23 @@ class HubController extends ChangeNotifier {
 
   bool get running => _state?.running ?? false;
 
+  String _logPath = '';
+
+  /// Starts this process's log file and remembers where it landed. Call it once at launch:
+  /// asking twice answers the same, and an empty answer means there is no file.
+  String openLog() => _logPath = _backend.initLogging('');
+
+  /// Where the log is. Empty means this process could not write one, which is what a screen
+  /// has to know before it offers a debug switch that would do nothing.
+  String get logPath => _logPath;
+
+  /// Turns the pairing chatter in the log on and off. Answers false when there is no log.
+  bool setDebugLog(bool on) => _backend.setDebugLog(on);
+
+  /// Copies the log and its rotations into [dir] and returns the copy of the live file.
+  /// Throws when there is nothing to copy, so the screen can say so instead of lying.
+  String exportLog(String dir) => _backend.exportLog(dir);
+
   String get hint => _state == null
       ? 'Starting…'
       : (_error ?? hubHint(_state!));

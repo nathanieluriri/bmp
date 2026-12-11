@@ -5,6 +5,7 @@
 // ignore_for_file: deprecated_member_use
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -20,15 +21,14 @@ import 'ui/view_models.dart';
 
 /// What the app on a phone can actually honour. Every one of these switches has a
 /// control on a screen, and none of them has a call in this build: Android keeps
-/// the wake lock, the hub owns reconnection, nothing writes a log, and the buffer
-/// is fixed at 48 kHz by the capture. They stay in the design (a preview and the
-/// UI tests still see the whole of it) and go out of the shipped app, so nobody is
-/// offered a control that does nothing. `debugLog` comes back with the log file.
+/// the wake lock, the hub owns reconnection, and the buffer is fixed at 48 kHz by
+/// the capture. They stay in the design (a preview and the UI tests still see the
+/// whole of it) and go out of the shipped app, so nobody is offered a control that
+/// does nothing.
 const BmpPhoneFeatures shippedPhoneFeatures = BmpPhoneFeatures(
   keepAwake: false,
   battery: false,
   autoReconnect: false,
-  debugLog: false,
   counters: false,
   buffer: false,
   hubAddress: false,
@@ -44,6 +44,10 @@ const Duration _peakHold = Duration(seconds: 3);
 /// The four quality names, in the order the picker lists them, as bitrates in
 /// kbit/s. `SourceStartDto.bitrate` is the only thing a phone can ask for.
 const List<int> _qualityKbit = [64, 96, 128, 256];
+
+/// How much of the log a copy button takes, counting from the end. Enough for a
+/// minute of counters and the state changes around a fault.
+const int _logShareChars = 50000;
 
 /// Loudness of one capture block. The peak is a max, which pins the meter to the
 /// loudest sample; this is the block's own energy, which is what a bar should be.
@@ -105,6 +109,10 @@ class _SourceViewState extends State<SourceView> {
 
   late BmpPhoneSettings _settings;
 
+  /// Where this app's log file is, and the last thing a copy button did.
+  String _logPath = '';
+  String _logNote = '';
+
   late final BmpPhoneActions _actions = BmpPhoneActions(
     onSearch: _browse,
     onPickPc: (pc) => _connect('', pc: pc),
@@ -123,6 +131,8 @@ class _SourceViewState extends State<SourceView> {
     onOpenAdvanced: () => setState(() => _pane = BmpPane.advanced),
     onBack: _back,
     onSettingsChanged: _changeSettings,
+    onCopyLogPath: _copyLogPath,
+    onCopyLogText: _copyLogText,
   );
 
   @override
@@ -130,6 +140,7 @@ class _SourceViewState extends State<SourceView> {
     super.initState();
     widget.source.addListener(_onSourceChanged);
     final source = widget.source;
+    _logPath = source.openLog();
     _settings = BmpPhoneSettings(
       identity: source.deviceName,
       codec: source.preferOpus ? (source.bitrate >= 128000 ? 2 : 1) : 0,
@@ -327,7 +338,40 @@ class _SourceViewState extends State<SourceView> {
     if (s.bitrate != _settings.bitrate) {
       source.bitrate = s.bitrate * 1000;
     }
+    if (s.debugLog != _settings.debugLog) {
+      // The switch earns its place by the writer saying yes.
+      s = s.copyWith(debugLog: source.setDebugLog(s.debugLog));
+    }
     setState(() => _settings = s);
+  }
+
+  void _copyLogPath() {
+    if (_logPath.isNotEmpty) {
+      unawaited(Clipboard.setData(ClipboardData(text: _logPath)));
+    }
+  }
+
+  /// The tail rather than the whole file, because a rotated log can hold a megabyte
+  /// and no messaging app pastes one. Reading is off the audio path by definition:
+  /// this only runs when a person taps the button.
+  Future<void> _copyLogText() async {
+    if (_logPath.isEmpty) {
+      return;
+    }
+    try {
+      final text = await File(_logPath).readAsString();
+      final tail = text.length > _logShareChars
+          ? text.substring(text.length - _logShareChars)
+          : text;
+      await Clipboard.setData(ClipboardData(text: tail));
+      if (mounted) {
+        setState(() => _logNote = 'Copied ${tail.length} characters.');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _logNote = 'Could not read the log: $e');
+      }
+    }
   }
 
   BmpPhase _phaseOf(SourceStateDto? st) {
@@ -443,6 +487,8 @@ class _SourceViewState extends State<SourceView> {
       drops: st?.dropCount ?? 0,
       settings: _settings,
       features: widget.features,
+      logPath: _logPath,
+      logNote: _logNote,
     );
   }
 

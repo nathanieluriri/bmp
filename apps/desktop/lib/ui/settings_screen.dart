@@ -345,7 +345,9 @@ class _Advanced extends StatelessWidget {
                       onChanged: (v) => actions.onSettingsChanged?.call(s.copyWith(recordPath: v)),
                     ),
                   ],
-                  if (model.features.debugLog) ...[
+                  // Only with a file behind it. A switch that writes nowhere is the exact
+                  // thing this pane was pruned for.
+                  if (model.features.debugLog && model.logPath.isNotEmpty) ...[
                     const SizedBox(height: BmpTokens.gapSm),
                     BmpToggle(
                       key: const Key('debug-log'),
@@ -354,6 +356,33 @@ class _Advanced extends StatelessWidget {
                       description: 'Writes refusals and key changes to the log, which '
                           'is the only way to see a phone being turned away.',
                       onChanged: (on) => actions.onSettingsChanged?.call(s.copyWith(debugLog: on)),
+                    ),
+                  ],
+                  if (model.logPath.isNotEmpty) ...[
+                    const SizedBox(height: BmpTokens.gapSm),
+                    BmpOneLine(label: 'Log file', value: model.logPath),
+                    if (model.logNote.isNotEmpty)
+                      BmpOneLine(label: 'Last copy', value: model.logNote),
+                    const SizedBox(height: BmpTokens.gapSm),
+                    Wrap(
+                      spacing: BmpTokens.gapSm,
+                      runSpacing: BmpTokens.gapSm,
+                      children: [
+                        BmpButton(
+                          key: const Key('copy-log-path'),
+                          label: 'Copy the path',
+                          icon: BmpGlyph.copy,
+                          size: BmpButtonSize.compact,
+                          onTap: actions.onCopyLogPath,
+                        ),
+                        BmpButton(
+                          key: const Key('export-log'),
+                          label: 'Copy it next to the store file',
+                          icon: BmpGlyph.forward,
+                          size: BmpButtonSize.compact,
+                          onTap: actions.onExportLog,
+                        ),
+                      ],
                     ),
                   ],
                   const SizedBox(height: BmpTokens.gap),

@@ -98,6 +98,29 @@ SourceStateDto sourceState() => RustLib.instance.api.crateApiSourceState();
 Future<SourceStateDto> stopSource() =>
     RustLib.instance.api.crateApiStopSource();
 
+/// Starts this process's log file and returns where it is, or the empty string when it
+/// could not be started. An empty `dir` is the per-user default, the same one the peer
+/// store uses. Safe to call on every launch: the second call changes nothing.
+///
+/// The writer is a background thread behind a bounded queue, so no call in this crate
+/// waits for a disk. When the queue is full a line is dropped and counted, never delayed.
+String initLogging({required String dir}) =>
+    RustLib.instance.api.crateApiInitLogging(dir: dir);
+
+/// Where the log file is now, or the empty string when there is none.
+String logPath() => RustLib.instance.api.crateApiLogPath();
+
+/// Copies the log and its rotations into `dest_dir` and returns the copy of the live file.
+/// An empty `dest_dir` means the folder the log already lives in. Nothing is removed, so an
+/// export cannot take a person's diagnosis away with it.
+String exportLog({required String destDir}) =>
+    RustLib.instance.api.crateApiExportLog(destDir: destDir);
+
+/// Moves the file between recording the pairing chatter and not. Returns false when there
+/// is no log to write to, so a screen can stop offering a switch that does nothing.
+bool setDebugLog({required bool on_}) =>
+    RustLib.instance.api.crateApiSetDebugLog(on_: on_);
+
 /// An output endpoint, for the device dropdown.
 class DeviceDto {
   final String id;

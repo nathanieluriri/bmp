@@ -15,13 +15,12 @@ import 'ui/pc_app.dart';
 import 'ui/view_models.dart';
 
 /// What the app on a PC can actually honour. There is no call that plays a test
-/// sound and none that writes a log file, and the packet, byte, codec and drop
-/// figures belong to Advanced. They stay in the design, so a preview and the UI
-/// tests still see the whole of it, and only the shipped app switches them off.
+/// sound, and the packet, byte, codec and drop figures belong to Advanced. They
+/// stay in the design, so a preview and the UI tests still see the whole of it,
+/// and only the shipped app switches them off.
 const BmpPcFeatures shippedPcFeatures = BmpPcFeatures(
   gallery: false,
   testTone: false,
-  debugLog: false,
   counters: false,
 );
 
@@ -60,6 +59,10 @@ class _HubViewState extends State<HubView> {
   /// was asked for rather than against a snapshot that has not caught up yet.
   late BmpPcSettings _settings;
 
+  /// Where this process writes its log, and the last thing a share button did.
+  String _logPath = '';
+  String _logNote = '';
+
   HubController get hub => widget.hub;
 
   late final BmpPcActions _actions = BmpPcActions(
@@ -86,12 +89,15 @@ class _HubViewState extends State<HubView> {
     onBack: _back,
     onSettingsChanged: _changeSettings,
     onCopyAddress: _copyAddress,
+    onCopyLogPath: _copyLogPath,
+    onExportLog: _exportLog,
   );
 
   @override
   void initState() {
     super.initState();
     hub.addListener(_onHubChanged);
+    _logPath = hub.openLog();
     _settings = BmpPcSettings(
       lowLatency: hub.lowLatency,
       requirePairing: hub.requirePairing,
@@ -178,6 +184,10 @@ class _HubViewState extends State<HubView> {
     } else if (s.diagnostic && s.recordPath != _settings.recordPath) {
       hub.recordPath = s.recordPath.trim();
     }
+    if (s.debugLog != _settings.debugLog) {
+      // The switch is only worth its place on the pane if the writer says yes.
+      s = s.copyWith(debugLog: hub.setDebugLog(s.debugLog));
+    }
     final ms = s.lowLatency != _settings.lowLatency
         ? (s.lowLatency ? HubController.lowLatencyBufferMs : HubController.defaultBufferMs)
         : s.bufferMs;
@@ -194,6 +204,29 @@ class _HubViewState extends State<HubView> {
       }
     }
     setState(() => _settings = s);
+  }
+
+  void _copyLogPath() {
+    if (_logPath.isNotEmpty) {
+      unawaited(Clipboard.setData(ClipboardData(text: _logPath)));
+    }
+  }
+
+  /// The copy lands next to the recording, which is the folder a bug report already
+  /// points at. Whatever happened goes on the pane, because a button that fails
+  /// quietly is the same as one that was never pressed.
+  void _exportLog() {
+    final store = hub.storePath;
+    final at = store.lastIndexOf(RegExp(r'[\\/]'));
+    if (at <= 0) {
+      setState(() => _logNote = 'No BMP folder to copy into.');
+      return;
+    }
+    try {
+      setState(() => _logNote = hub.exportLog(store.substring(0, at)));
+    } catch (e) {
+      setState(() => _logNote = 'Copy failed: $e');
+    }
   }
 
   String _recordPath(String typed) {
@@ -449,6 +482,8 @@ class _HubViewState extends State<HubView> {
       recordedLabel: _durationMs(st?.recordedDurationMs ?? 0),
       settings: _settings,
       features: widget.features,
+      logPath: _logPath,
+      logNote: _logNote,
     );
   }
 

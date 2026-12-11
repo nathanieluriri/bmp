@@ -210,7 +210,9 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
           ),
         ],
       ),
-      if (_m.features.debugLog)
+      // A switch that writes nowhere is the thing this pane was pruned for, so it
+      // only shows once the log file actually exists.
+      if (_m.features.debugLog && _m.logPath.isNotEmpty)
         BmpSection(
           label: 'Logging',
           children: [
@@ -311,6 +313,54 @@ class _BmpSettingsScreenState extends State<BmpSettingsScreen> {
           ),
         ],
       ),
+      if (_m.logPath.isNotEmpty)
+        BmpSection(
+          label: 'Log file',
+          children: [
+            BmpCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    _m.logPath,
+                    style: BmpType.meta(_p).copyWith(color: _p.muted),
+                  ),
+                  const SizedBox(height: BmpTokens.gapSm),
+                  Text(
+                    'Send this file with a bug report. It holds state changes and '
+                    'counters, never the audio, a key or a code.',
+                    style: BmpType.meta(_p).copyWith(color: _p.muted),
+                  ),
+                  if (_m.logNote.isNotEmpty) ...[
+                    const SizedBox(height: BmpTokens.gapSm),
+                    Text(_m.logNote, style: BmpType.body(_p)),
+                  ],
+                  const SizedBox(height: BmpTokens.gapSm),
+                  Wrap(
+                    spacing: BmpTokens.gapSm,
+                    runSpacing: BmpTokens.gapSm,
+                    children: [
+                      BmpButton(
+                        key: const Key('copy-log-path'),
+                        label: 'Copy the path',
+                        icon: BmpGlyph.copy,
+                        size: BmpButtonSize.compact,
+                        onTap: widget.actions.onCopyLogPath,
+                      ),
+                      BmpButton(
+                        key: const Key('copy-log-text'),
+                        label: 'Copy the text',
+                        icon: BmpGlyph.copy,
+                        size: BmpButtonSize.compact,
+                        onTap: widget.actions.onCopyLogText,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
     ];
   }
 
