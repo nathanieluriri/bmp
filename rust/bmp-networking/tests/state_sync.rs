@@ -121,6 +121,7 @@ async fn audio_at(hub: &Hub, dev: [u8; 8]) -> u64 {
 struct Relay {
     addr: SocketAddr,
     drop_ready: Arc<AtomicBool>,
+    drop_confirm: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
     mute_up: Arc<AtomicBool>,
     saw: Arc<Mutex<Vec<Option<MsgKind>>>>,
@@ -129,6 +130,13 @@ struct Relay {
 impl Relay {
     fn allow(&self) {
         self.drop_ready.store(false, Ordering::Relaxed);
+    }
+
+    /// Never let the phone's proof of key possession reach the PC. The handshake still
+    /// completes, so the PC holds a candidate it will age out, but nothing ever turns it
+    /// into a session the user could act on.
+    fn set_drop_confirm(&self, on: bool) {
+        self.drop_confirm.store(on, Ordering::Relaxed);
     }
 
     /// Stop delivering anything the hub sends, in both directions of the pairing: a
@@ -159,14 +167,16 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
     let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind relay"));
     let addr = sock.local_addr().expect("relay addr");
     let drop_ready = Arc::new(AtomicBool::new(drop_ready));
+    let drop_confirm = Arc::new(AtomicBool::new(false));
     let mute = Arc::new(AtomicBool::new(false));
     let mute_up = Arc::new(AtomicBool::new(false));
     let saw: Arc<Mutex<Vec<Option<MsgKind>>>> = Arc::new(Mutex::new(Vec::new()));
     let phone: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
 
-    let (s, d, m, mu, v, p) = (
+    let (s, d, dc, m, mu, v, p) = (
         Arc::clone(&sock),
         Arc::clone(&drop_ready),
+        Arc::clone(&drop_confirm),
         Arc::clone(&mute),
         Arc::clone(&mute_up),
         Arc::clone(&saw),
@@ -194,6 +204,9 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
                 }
             } else {
                 *p.lock().unwrap() = Some(from);
+                if dc.load(Ordering::Relaxed) && kind == Some(MsgKind::PairConfirm) {
+                    continue;
+                }
                 if mu.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -205,6 +218,7 @@ async fn relay(hub_addr: SocketAddr, drop_ready: bool) -> Relay {
     Relay {
         addr,
         drop_ready,
+        drop_confirm,
         mute,
         mute_up,
         saw,
@@ -365,6 +379,66 @@ async fn a_pairing_nobody_answers_expires_on_both_screens() {
     assert!(
         s.send_pcm(&tone(10, 440.0)).await.is_err(),
         "a phone cannot promise audio for a pairing that expired"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// Item 5's last silent removal, and item 7's wrong word. A handshake that never proves
+/// key possession is bounded by `candidate_ttl`, and the PC has been holding one the whole
+/// time. Today the candidate simply disappears, so the phone's next ping draws a plaintext
+/// `Reject` from an address that now owns nothing, and a phone that is not live has no
+/// reason to distrust that: it ends as *refused*. Nothing refused it. The PC aged a pairing
+/// out, and the phone has to hear that from the PC rather than infer the wrong thing from a
+/// stranger's silence.
+#[tokio::test]
+async fn a_candidate_that_ages_out_is_told_rather_than_refused() {
+    let cfg = HubConfig {
+        // The real ceiling is 15 s for a handshake that never proves its key. Only the
+        // ending is under test, so a short one is honest here, and the phone's 250 ms
+        // pings make the difference between being told and being refused.
+        candidate_ttl: Duration::from_millis(400),
+        ..HubConfig::loopback(0)
+    };
+    let (hub, stop) = spawn("agedcand", cfg).await;
+    let wire = relay(hub.addr().expect("hub addr"), false).await;
+    wire.set_drop_confirm(true);
+    let mut s = sender(wire.addr, Duration::from_millis(300)).await;
+    s.connect(&Identity::from_label("phone-aged"), DeviceId(PHONE), None)
+        .await
+        .expect("handshake");
+    assert_eq!(s.state(), SenderState::AwaitingHub);
+    assert_eq!(hub.candidate_count(), 1, "the PC is holding this handshake");
+    assert_eq!(
+        hub.stats().pending_pairings, 0,
+        "an unconfirmed handshake is not something a user can allow"
+    );
+    assert_eq!(hub.stats().peers, 0, "and it owns no source slot");
+
+    let until = Instant::now() + Duration::from_millis(1_200);
+    while Instant::now() < until && !matches!(s.state(), SenderState::Disconnected(_)) {
+        s.pump(Duration::from_millis(100)).await;
+    }
+
+    assert_eq!(hub.candidate_count(), 0, "the PC aged this handshake out");
+    assert!(
+        !matches!(s.state(), SenderState::Rejected(_)),
+        "nobody refused this phone, and it is reporting a refusal: {:?}",
+        s.state()
+    );
+    assert!(
+        matches!(s.state(), SenderState::Disconnected(EndReason::Expired)),
+        "a pairing the PC aged out has to arrive as the PC saying so: {:?}",
+        s.state()
+    );
+    assert_eq!(
+        s.ui_state(),
+        UiState::Ended(EndReason::Expired),
+        "aged out and refused are different sentences on the screen"
+    );
+    assert!(
+        !s.ui_state().shows_pairing_code(),
+        "the code is pointless once the PC has dropped the handshake"
     );
 
     stop.store(true, Ordering::Relaxed);
