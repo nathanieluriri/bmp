@@ -91,16 +91,38 @@ The Part 1 rows were built from `b05ad25`, every other row from `3f1a3a0`.
 
 ## NOT TESTED
 
-No phone and no real hub were involved. Nothing here was run on hardware: no capture,
-no pairing, no audio, and no log file written by an actual process. CI compiles and
-analyzes, and its widget tests build screens against a fake backend.
+Still untested: the `Copy it next to the store file` button, and a phone that pairs and
+is then denied while the debug switch is on. CI compiles and analyzes, and its widget
+tests build screens against a fake backend.
+
+## Hardware run, 2026-12-12
+
+A Redmi 25100RA69G and this PC, both on the LAN, using the APK from run 48933249721
+(`765C6DD44F2A392F`) and the desktop bundle from the Windows run. mDNS listed the hub,
+pairing completed, and the hub streamed the phone's audio: `1 peers, 1 streaming`, with
+the file growing at `%TEMP%\bmp.log`. The phone's own copy opened at
+`/data/user/0/local.bmp.bmp_mobile/cache/bmp.log` and the Advanced pane reported it.
+
+The first attempt did not connect, and the log file is what found out why. Two
+pre-existing faults, neither from this integration:
+
+1. `SourceController` defaulted `approvalTimeout` to two seconds, so the phone said
+   goodbye before a person could read six digits and press Allow. The hub log showed the
+   gap exactly: proved key possession at `04:50:35.370`, source said goodbye at
+   `04:50:37.371`. The CLI uses sixty seconds; the phone now matches it.
+2. `start_source` refused whenever the source slot held anything, and a session that
+   ended on its own never cleared it. The phone was then locked out of pairing with
+   anything until the app restarted, reporting `already streaming`. It now frees a slot
+   whose task has finished.
+
+Both fixed in `3f1b764`, with gates, Android and Windows green on that commit.
 
 ## Five steps on a real PC and phone
 
 1. Install the APK, start the hub on the PC, and note the LAN address on the PC's hub
    pane.
-2. Pair: start the phone, tap the PC in the list, type the six digits the PC shows,
-   approve on the PC.
+2. Pair: start the phone, tap the PC in the list, then compare the six digits on the two
+   screens and press Allow on the PC. Nobody types the code.
 3. On the PC, open Settings, Advanced, and read the path under `Log file`. Tap
    `Copy it next to the store file`, and check the copy lands beside
    `bmp-peers.json`.
