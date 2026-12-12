@@ -72,15 +72,22 @@ export.
 | Bridge log file | [48854282984](https://github.com/nathanieluriri/bmp/actions/runs/48854282984) | `d24bef5` |
 | Codegen, log endpoints | [48854236504](https://github.com/nathanieluriri/bmp/actions/runs/48854236504) | `d24bef5` |
 | Codegen, doc carried | [48883705167](https://github.com/nathanieluriri/bmp/actions/runs/48883705167) | `a12d819` |
-| Part 2 gates | [48884544150](https://github.com/nathanieluriri/bmp/actions/runs/48884544150) | `53acfae` |
-| Part 2 Android arm64 APK | [48885004142](https://github.com/nathanieluriri/bmp/actions/runs/48885004142) | `53acfae` |
-| Part 2 Windows desktop and CLI | [48885012305](https://github.com/nathanieluriri/bmp/actions/runs/48885012305) | `53acfae` |
+| Part 2 gates | [48927524647](https://github.com/nathanieluriri/bmp/actions/runs/48927524647) | `3f1a3a0` |
+| Part 2 Android arm64 APK | [48927562879](https://github.com/nathanieluriri/bmp/actions/runs/48927562879) | `3f1a3a0` |
+| Part 2 Windows desktop and CLI | [48927531045](https://github.com/nathanieluriri/bmp/actions/runs/48927531045) | `3f1a3a0` |
+
+The first Part 2 Windows build, [48885012305](https://github.com/nathanieluriri/bmp/actions/runs/48885012305),
+failed at the bridge: `log::set_boxed_logger` sits behind `log`'s `alloc` feature, which
+the workspace-wide gates carry and `cargo build -p bmp-bridge` on its own does not.
+`3f1a3a0` installs the logger through `set_logger`, which needs no feature. The desktop
+job now builds the bridge in an open step, because MSBuild hides the output of the cargo
+run that `flutter build windows` starts inside CMake.
 
 The generated pair agrees on content hash `-1992565752`. That is not the
 `1578518116` from `handoff/NEXT-AGENT.md`, because this branch added endpoints after
 that note was written.
 
-This file is documentation, so the tip every run above was built from is `53acfae`.
+The Part 1 rows were built from `b05ad25`, every other row from `3f1a3a0`.
 
 ## NOT TESTED
 
