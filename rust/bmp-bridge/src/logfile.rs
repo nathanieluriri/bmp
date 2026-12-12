@@ -57,6 +57,11 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 /// The sink behind the `log` facade. It does no I/O.
 struct FileLogger;
 
+/// Installed whole rather than boxed, because `set_logger` needs no feature of
+/// `log` while `set_boxed_logger` sits behind `alloc`, and this crate is built on
+/// its own by the desktop app's CMake step, where nothing else switches that on.
+static LOGGER: FileLogger = FileLogger;
+
 impl log::Log for FileLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         // Debug is the ceiling the writer will accept. What is actually asked for
@@ -229,7 +234,7 @@ fn start(dir: &str) -> Sink {
         warn(&format!("cannot start the log thread: {e}"));
         return Sink { tx: None, path };
     }
-    if log::set_boxed_logger(Box::new(FileLogger)).is_err() {
+    if log::set_logger(&LOGGER).is_err() {
         // Something else got here first - a CLI that installed its own logger in
         // the same process. Its sink is not ours to displace.
         warn(&format!("a logger was already installed, {} stays empty", path.display()));
