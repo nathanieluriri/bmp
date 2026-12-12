@@ -120,6 +120,10 @@ class _BmpMobileState extends State<BmpMobile> {
       widget.backend,
       identity: widget.identity,
       deviceName: widget.deviceName,
+      // A person has to read six digits off a second screen and press a button.
+      // The controller default only covers a round trip, so pairing expired
+      // before anyone could answer it.
+      approvalTimeout: const Duration(seconds: 60),
     )..startPolling();
   }
 

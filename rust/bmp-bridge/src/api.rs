@@ -1120,12 +1120,19 @@ const HANDSHAKE_WAIT: Duration = Duration::from_millis(900);
 
 /// Pair with a hub and start the task that owns the session.
 pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String> {
-    if source_slot()
-        .lock()
-        .map_err(|_| "source state poisoned".to_string())?
-        .is_some()
     {
-        return Err("already streaming — stop first".into());
+        let mut slot = source_slot().lock().map_err(|_| "source state poisoned".to_string())?;
+        if let Some(rt) = slot.as_ref() {
+            if rt.handle.alive() {
+                return Err("already streaming — stop first".into());
+            }
+            // A task that has ended owns nothing: no socket, no answer, no way to
+            // be stopped again. Holding its slot shut would keep this phone from
+            // pairing with anything until the app restarts.
+            let dead = rt.hub.clone();
+            *slot = None;
+            log::warn!("bmp: the source for {} had already ended, freeing its slot", dead);
+        }
     }
     let port = if cfg.port == 0 { DEFAULT_PORT } else { cfg.port as u16 };
     let addr: SocketAddr = match cfg.hub.parse() {
