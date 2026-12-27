@@ -3,8 +3,11 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
+#include <flutter/encodable_value.h>
 
 #include <memory>
+#include <string>
 
 #include "win32_window.h"
 
@@ -28,6 +31,13 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Window title and notifications, asked for by the app.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  bool tray_ = false;
+
+  void Notify(const std::wstring& title, const std::wstring& body);
+  void ClearNotification();
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
