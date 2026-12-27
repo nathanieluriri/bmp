@@ -12,7 +12,7 @@
 
 use crate::devices::DeviceInfo;
 use crate::wav::WavData;
-use bmp_common::{BmpError, BmpResult, PcmFormat, SampleFormat, FRAMES_PER_PACKET};
+use bmp_common::{BmpError, BmpResult, PcmFormat, FRAMES_PER_PACKET};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -625,8 +625,8 @@ mod cpal_sink {
                     sample_rate: rate,
                     channels,
                     format: match wire {
-                        Wire::F32 => SampleFormat::F32,
-                        Wire::I16 => SampleFormat::S16Le,
+                        Wire::F32 => bmp_common::SampleFormat::F32,
+                        Wire::I16 => bmp_common::SampleFormat::S16Le,
                     },
                 },
                 wire,
@@ -779,7 +779,7 @@ mod tests {
     }
 
     fn fmt(rate: u32) -> PcmFormat {
-        PcmFormat::new(rate, 2, SampleFormat::F32).unwrap()
+        PcmFormat::new(rate, 2, bmp_common::SampleFormat::F32).unwrap()
     }
 
     #[test]
