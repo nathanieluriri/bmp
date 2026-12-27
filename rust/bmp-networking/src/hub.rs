@@ -252,6 +252,8 @@ struct Slot {
     paused_until: Option<u64>,
     control_out: u64,
     control_in: u64,
+    /// Newest control sequence number of any kind, to tell a fresh one from a replay.
+    control_newest: u64,
     /// The Hello that opened this session and its answers, repeated verbatim when
     /// the source retries because one of them was lost.
     hello: Vec<u8>,
@@ -261,6 +263,10 @@ struct Slot {
 
 /// Longest gap filled by the codec's own guess. Past this it only drones.
 const MAX_CONCEAL: u64 = 5;
+
+/// Unproven reconnects held at once, and for how long.
+const MAX_CANDIDATES: usize = 16;
+const CANDIDATE_TTL: Duration = Duration::from_secs(10);
 
 impl Slot {
     fn next_control(&mut self) -> u64 {
@@ -356,6 +362,9 @@ enum Command {
 #[derive(Default)]
 struct Inner {
     slots: Vec<Slot>,
+    /// Reconnects of devices that already have a slot. A Hello travels in the clear
+    /// and can be replayed, so it changes nothing until its PairConfirm arrives.
+    candidates: Vec<Slot>,
     /// Hello processed, confirmation pending (token and/or user).
     pending: HashMap<[u8; 8], Pending>,
     packets: u64,
@@ -697,7 +706,8 @@ impl Hub {
         let Ok(inner) = self.inner.lock() else {
             return false;
         };
-        let Some(slot) = inner.slots.iter().find(|s| s.hello == hello) else {
+        let known = inner.slots.iter().chain(&inner.candidates).find(|s| s.hello == hello);
+        let Some(slot) = known else {
             return false;
         };
         self.send(slot.ack.clone(), from);
@@ -784,14 +794,6 @@ impl Hub {
                     .lock()
                     .map(|i| i.slots[at].source_id)
                     .unwrap_or(0);
-                // A new session restarts sequence numbering, so drop the old
-                // buffer instead of playing pre-reconnect audio behind the new
-                // stream (acceptance criterion 7).
-                if let Some(ep) = self.sink.endpoint(id) {
-                    ep.reset();
-                    ep.set_paused(false);
-                    ep.handle.set_streaming(false);
-                }
                 (id, true)
             }
             None => {
@@ -842,13 +844,9 @@ impl Hub {
             stream_id: rand::random::<u32>().max(1),
             codec: codec_id,
             token_ok: false,
-            // A trusted device that reconnects is not asked twice. A live reconnect (an
-            // existing slot in this process) is accepted straight away; a device coming
-            // back after a hub restart has no slot to resume, so it is accepted in
-            // on_sealed once its PairConfirm proves it still holds the session key.
-            // Gating trust on `resumed` alone left such a device neither accepted nor
-            // pending: nobody could approve it and it timed out (acceptance criterion 7).
-            accepted: trusted && resumed,
+            // Nobody is accepted on a Hello alone, not even a trusted device: on_sealed
+            // does that once the PairConfirm proves it holds the session key.
+            accepted: false,
             resumed,
             trusted,
             created: Instant::now(),
@@ -864,42 +862,84 @@ impl Hub {
             paused_until: None,
             control_out: 0,
             control_in: 0,
+            control_newest: 0,
             hello: bytes.to_vec(),
             ack: est.ack.clone(),
             ready: None,
         };
-        let sas = slot.session.sas_display();
-        let send_now = slot.accepted;
-
         if let Ok(mut inner) = self.inner.lock() {
-            inner.slots.retain(|s| s.info.device_id != info.device_id);
-            inner.slots.push(slot);
-            if trusted {
-                if let Ok(mut s) = self.store.lock() {
-                    s.touch(&info.device_id);
+            if resumed {
+                if inner.candidates.len() >= MAX_CANDIDATES {
+                    inner.candidates.remove(0);
                 }
-                inner.pending.remove(&info.device_id);
+                inner.candidates.push(slot);
             } else {
-                inner.pending.insert(
-                    info.device_id,
-                    Pending {
-                        established_at: Instant::now(),
-                        info: info.clone(),
-                        sas: sas.clone(),
-                    },
-                );
+                self.install(&mut inner, slot);
             }
         }
-
-        // Order matters: the HelloAck completes the source's key derivation, so the
-        // Ready that follows it can be opened.
         self.send(est.ack, from);
-        if send_now {
-            self.send_ready_to(&info.device_id);
+    }
+
+    fn install(&self, inner: &mut Inner, slot: Slot) {
+        let dev = slot.info.device_id;
+        if slot.trusted {
+            if let Ok(mut s) = self.store.lock() {
+                s.touch(&dev);
+            }
+            inner.pending.remove(&dev);
+        } else {
+            inner.pending.insert(
+                dev,
+                Pending {
+                    established_at: Instant::now(),
+                    info: slot.info.clone(),
+                    sas: slot.session.sas_display(),
+                },
+            );
         }
+        inner.slots.retain(|s| s.info.device_id != dev);
+        inner.slots.push(slot);
+    }
+
+    /// Let a reconnecting device take over its slot, now that it has proven itself.
+    fn promote(&self, bytes: &[u8]) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let proven = inner.candidates.iter().position(|s| {
+            s.session
+                .open(bytes)
+                .is_ok_and(|(_, body)| check_confirm(&s.session, &body).unwrap_or(false))
+        });
+        let Some(at) = proven else { return };
+        let mut slot = inner.candidates.remove(at);
+        let dev = slot.info.device_id;
+        inner.candidates.retain(|s| s.info.device_id != dev);
+        if let Some(old) = inner.slots.iter().find(|s| s.info.device_id == dev) {
+            slot.source_id = old.source_id;
+        } else {
+            // The old session ended while this one was being set up.
+            match self.sink.attach(&slot.info, self.cfg.buffer_ms) {
+                Ok(id) => slot.source_id = id,
+                Err(e) => return log::warn!("bmp hub: cannot attach {}: {e}", slot.info.name),
+            }
+        }
+        slot.endpoint = self.sink.endpoint(slot.source_id);
+        // A new session restarts sequence numbering, so drop the old buffer instead
+        // of playing pre-reconnect audio behind the new stream (criterion 7).
+        if let Some(ep) = &slot.endpoint {
+            ep.reset();
+            ep.set_paused(false);
+            ep.handle.set_streaming(false);
+        }
+        slot.last_rx = Instant::now();
+        self.install(&mut inner, slot);
     }
 
     fn on_sealed(&self, kind: MsgKind, bytes: &[u8], from: SocketAddr) {
+        if kind == MsgKind::PairConfirm {
+            self.promote(bytes);
+        }
         // Which slots could possibly own this? Address first, then session id.
         let candidates: Vec<usize> = match self.inner.lock() {
             Ok(inner) => {
@@ -959,10 +999,17 @@ impl Hub {
             };
             // The peer may have moved (roaming, DHCP renewal): follow it.
             // Only a packet newer than any before proves that, not a replayed one.
-            if kind != MsgKind::Audio || slot.last_seq.is_none_or(|p| h.seq > p) {
+            let fresh = if kind == MsgKind::Audio {
+                slot.last_seq.is_none_or(|p| h.seq > p)
+            } else {
+                let newer = h.seq > slot.control_newest;
+                slot.control_newest = slot.control_newest.max(h.seq);
+                newer
+            };
+            if fresh || !slot.token_ok {
                 slot.key = PeerKey::new(from, dev);
+                slot.last_rx = Instant::now();
             }
-            slot.last_rx = Instant::now();
             slot.packets += 1;
             match kind {
                 MsgKind::PairConfirm if slot.token_ok => {
@@ -1017,6 +1064,7 @@ impl Hub {
                 MsgKind::Stats => {
                     slot.stats = Stats::read(&mut Reader::new(&payload)).ok();
                 }
+                MsgKind::Keepalive if !fresh => {}
                 MsgKind::Keepalive => {
                     if let Some(ep) = &slot.endpoint {
                         ep.handle.note_alive();
@@ -1175,6 +1223,7 @@ impl Hub {
                 })
                 .map(|s| (s.source_id, s.info.device_id))
                 .collect();
+            inner.candidates.retain(|s| s.created.elapsed() < CANDIDATE_TTL);
             inner
                 .pending
                 .retain(|_, p| p.established_at.elapsed() < self.cfg.pending_ttl);

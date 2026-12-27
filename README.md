@@ -119,7 +119,7 @@ hand-rolled mDNS, `clap` 4.
 
 ```sh
 cargo build --workspace
-cargo test  --workspace          # 221 unit + integration tests
+cargo test  --workspace          # 223 unit + integration tests
 cargo build --release -p bmp-cli
 ```
 

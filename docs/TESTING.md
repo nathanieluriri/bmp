@@ -15,7 +15,7 @@ Two audiences:
 ### 1. Rust
 
 ```sh
-cargo test --workspace                 # 221 tests
+cargo test --workspace                 # 223 tests
 cargo build --release -p bmp-cli       # must be warning-free
 ```
 
@@ -24,10 +24,10 @@ Result on the current tree:
 ```
 bmp-audio-engine     72 passed (unit) + 25 passed (integration)
 bmp-common           26 passed (unit) + 33 passed (integration)
-bmp-networking       36 passed (unit) + 17 (stream) + 10 (uplink)
+bmp-networking       36 passed (unit) + 19 (stream) + 10 (uplink)
 bmp-bridge            1 passed (hub and source through the app-facing API)
 bmp-cli               1 passed (hub_stops)
-                     221 passed; 0 failed
+                     223 passed; 0 failed
 ```
 
 `bmp-networking/tests/uplink.rs` is where the rebuilt link is proven: through a relay
@@ -541,7 +541,11 @@ What was wrong, found by reading and by failing tests, and what replaced it.
    the same key. That breaks the cipher's guarantees. The nonce now includes both.
 9. **The phone trusted any hub at an address.** Hubs are pinned by key, as phones already
    were on the hub.
-10. **Discovery depended on multicast alone**, which many routers drop. A broadcast probe
+10. **A recorded Hello could interrupt a live phone.** Replaying one replaced the
+    phone's slot and address, and a replayed ping moved the hub's replies elsewhere. A
+    reconnect now waits beside the live session until its PairConfirm proves it, and
+    only packets newer than any before can change the address.
+11. **Discovery depended on multicast alone**, which many routers drop. A broadcast probe
     runs beside it.
 
 Measured in the container with the release build (`hub --record` and `source`, two
