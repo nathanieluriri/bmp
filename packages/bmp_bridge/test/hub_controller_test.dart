@@ -106,9 +106,40 @@ void main() {
 
   test('hint follows the state machine, not the last command', () async {
     await hub.start();
-    expect(hub.hint, contains('Waiting for a paired phone'));
+    expect(hub.hint, contains('Waiting for a device'));
     backend.hubStateValue = fakeHubState(pending: [fakePending(sas: '999888')]);
     hub.refresh();
     expect(hub.hint, contains('999888'));
+  });
+
+  test('changing the buffer reopens a running hub, and only a running one',
+      () async {
+    await hub.setBufferMs(40);
+    expect(backend.calls, isEmpty);
+    await hub.start();
+    expect(backend.lastBufferMs, 40);
+    await hub.setBufferMs(250);
+    expect(backend.calls, contains('stopHub'));
+    expect(backend.lastBufferMs, 250);
+  });
+
+  test('holding and skipping address one device', () async {
+    await hub.start();
+    hub.setHeld('aa', true);
+    hub.skip('aa', forward: true);
+    expect(backend.calls, containsAllInOrder(['hold:aa:true', 'skip:aa:true']));
+  });
+
+  test('a platform that cannot keep the hub alive does not leave it running',
+      () async {
+    final h = HubController(
+      backend,
+      storePath: '/tmp/peers.json',
+      onStarted: () async => throw StateError('no service'),
+    );
+    addTearDown(h.dispose);
+    await h.start();
+    expect(h.running, isFalse);
+    expect(h.error, contains('no service'));
   });
 }

@@ -1,4 +1,4 @@
-/// Unit tests for the desktop LAN-address chooser.
+/// Unit tests for the LAN-address chooser.
 ///
 /// `primaryLanIPv4` itself touches real sockets and interfaces, so it is not
 /// directly testable here; the decision it depends on lives in the pure
@@ -7,7 +7,7 @@
 /// 192.168.205.1) must never be advertised to the phone ahead of the real Wi-Fi.
 library;
 
-import 'package:bmp_desktop/main.dart';
+import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -39,5 +39,13 @@ void main() {
       (name: 'Loopback Pseudo-Interface', ips: ['127.0.0.1']),
     ]);
     expect(ip, '');
+  });
+
+  test('a phone advertises its Wi-Fi, never its mobile data address', () {
+    final ip = selectLanIPv4(const [
+      (name: 'rmnet_data2', ips: ['10.123.4.5']),
+      (name: 'wlan0', ips: ['192.168.1.30']),
+    ]);
+    expect(ip, '192.168.1.30');
   });
 }

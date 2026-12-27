@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `announce`, `device_dto`, `device_hex`, `digit`, `drive`, `engine_dto`, `err`, `found_dto`, `goodbye`, `hub_slot`, `idle_hub_state`, `local_ip`, `parse_device`, `peer_dto`, `record_pump`, `set_source_control`, `snapshot`, `source_slot`, `state_dto`, `store_path`, `with_hub`
+// These functions are ignored because they are not marked as `pub`: `announce`, `device_dto`, `device_hex`, `digit`, `end_hub`, `engine_dto`, `err`, `found_dto`, `goodbye`, `has_backend_cached`, `hub_slot`, `identity_for`, `idle_hub_state`, `idle_source`, `local_ip`, `mdns_browse`, `open_engine`, `parse_device`, `peer_dto`, `record_pump`, `refresh_has_backend`, `set_source_control`, `snapshot`, `source_dto`, `source_slot`, `store_path`, `with_hub`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `HubRuntime`, `SourceRuntime`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
@@ -46,6 +46,21 @@ bool kick({required String deviceId}) =>
 bool forget({required String deviceId}) =>
     RustLib.instance.api.crateApiForget(deviceId: deviceId);
 
+/// Pause or resume one device from here. Silent at once on this side, and the
+/// device is asked to pause its player too.
+bool holdPeer({required String deviceId, required bool on_}) =>
+    RustLib.instance.api.crateApiHoldPeer(deviceId: deviceId, on_: on_);
+
+/// Pause or resume every device.
+bool holdAll({required bool on_}) =>
+    RustLib.instance.api.crateApiHoldAll(on_: on_);
+
+/// Skip on the sending device: true for the next track, false for the previous.
+bool skipTrack({required String deviceId, required bool forward}) => RustLib
+    .instance
+    .api
+    .crateApiSkipTrack(deviceId: deviceId, forward: forward);
+
 /// Per-source gain (AC 6). `source_id` comes from [`hub_state`]'s peers.
 bool setPeerGain({required String deviceId, required double gain}) =>
     RustLib.instance.api.crateApiSetPeerGain(deviceId: deviceId, gain: gain);
@@ -72,29 +87,24 @@ String codecs() => RustLib.instance.api.crateApiCodecs();
 /// hub can still be exercised in diagnostic (record) mode.
 bool backendAvailable() => RustLib.instance.api.crateApiBackendAvailable();
 
-/// Browse for hubs. Android has `NsdManager`, which is what the mobile app uses;
-/// this exists so the desktop app (and tests) can find a hub on another machine
-/// without anyone typing an address.
+/// Find hubs by mDNS and by broadcast at once. Either one alone misses networks
+/// the other gets through.
 Future<List<FoundHubDto>> scanHubs({required BigInt timeoutMs}) =>
     RustLib.instance.api.crateApiScanHubs(timeoutMs: timeoutMs);
 
-/// Pair with a hub and start the sender task.
-///
-/// Pairing is deliberately *not* awaited to completion here beyond
-/// `approval_timeout_ms`: a hub with pairing on waits for a human. The state
-/// string tells the UI whether to show the SAS code and wait.
+/// Start sending to a hub. Returns at once: pairing, approval and reconnecting go
+/// on in the background and [`source_state`] reports them.
 Future<SourceStateDto> startSource({required SourceStartDto cfg}) =>
     RustLib.instance.api.crateApiStartSource(cfg: cfg);
 
-/// Hand captured PCM to the encoder. Called from the Kotlin capture callback, so
-/// it must not block: it appends and, if the queue is full, drops the *oldest*
-/// audio and counts it (that counter is the UI's stutter warning).
-int pushPcm({required List<double> samples}) =>
-    RustLib.instance.api.crateApiPushPcm(samples: samples);
-
 SourceStateDto sourceState() => RustLib.instance.api.crateApiSourceState();
 
-/// Stop streaming and say goodbye so the hub's row clears at once.
+/// Pause or resume sending. The capture keeps running, so resuming is instant and
+/// Android does not ask for consent again.
+void pauseSource({required bool on_}) =>
+    RustLib.instance.api.crateApiPauseSource(on_: on_);
+
+/// Stop sending and say goodbye so the hub's row clears at once.
 Future<SourceStateDto> stopSource() =>
     RustLib.instance.api.crateApiStopSource();
 
@@ -170,6 +180,9 @@ class EngineDto {
   final double peak;
   final double meanLatencyMs;
   final double maxLatencyMs;
+
+  /// Audio queued between the mixer and the device.
+  final double outputMs;
   final List<SourceMeterDto> sources;
 
   const EngineDto({
@@ -190,6 +203,7 @@ class EngineDto {
     required this.peak,
     required this.meanLatencyMs,
     required this.maxLatencyMs,
+    required this.outputMs,
     required this.sources,
   });
 
@@ -215,6 +229,7 @@ class EngineDto {
       peak.hashCode ^
       meanLatencyMs.hashCode ^
       maxLatencyMs.hashCode ^
+      outputMs.hashCode ^
       sources.hashCode;
 
   @override
@@ -239,6 +254,7 @@ class EngineDto {
           peak == other.peak &&
           meanLatencyMs == other.meanLatencyMs &&
           maxLatencyMs == other.maxLatencyMs &&
+          outputMs == other.outputMs &&
           sources == other.sources;
 }
 
@@ -250,12 +266,16 @@ class FoundHubDto {
   final String fingerprint;
   final String version;
 
+  /// False when it runs a BMP version this one cannot talk to.
+  final bool compatible;
+
   const FoundHubDto({
     required this.name,
     required this.host,
     required this.port,
     required this.fingerprint,
     required this.version,
+    required this.compatible,
   });
 
   static Future<FoundHubDto> default_() =>
@@ -267,7 +287,8 @@ class FoundHubDto {
       host.hashCode ^
       port.hashCode ^
       fingerprint.hashCode ^
-      version.hashCode;
+      version.hashCode ^
+      compatible.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -278,10 +299,11 @@ class FoundHubDto {
           host == other.host &&
           port == other.port &&
           fingerprint == other.fingerprint &&
-          version == other.version;
+          version == other.version &&
+          compatible == other.compatible;
 }
 
-/// Configuration for the desktop hub.
+/// Configuration for the hub.
 class HubStartDto {
   /// UDP port. 0 would be legal but useless: mDNS advertises a fixed port.
   final int port;
@@ -311,8 +333,9 @@ class HubStartDto {
   /// Announce over mDNS so phones can find the hub without typing an address.
   final bool announce;
 
-  /// Stable identity label. Changing it changes the fingerprint, which forces
-  /// every paired phone to re-pair.
+  /// Ignored unless `BMP_IDENTITY_LABEL` is set; the hub's key is random and
+  /// persisted in `bmp-hub.key` next to the trust store. Present so callers can
+  /// still name a hub whose fingerprint they want fixed.
   final String identity;
 
   const HubStartDto({
@@ -377,6 +400,9 @@ class HubStateDto {
   final BigInt bytes;
   final BigInt authFailures;
   final BigInt rejected;
+
+  /// Attempts by devices running an incompatible BMP version.
+  final BigInt outdated;
   final int streaming;
   final EngineDto engine;
   final List<DeviceDto> devices;
@@ -405,6 +431,7 @@ class HubStateDto {
     required this.bytes,
     required this.authFailures,
     required this.rejected,
+    required this.outdated,
     required this.streaming,
     required this.engine,
     required this.devices,
@@ -434,6 +461,7 @@ class HubStateDto {
       bytes.hashCode ^
       authFailures.hashCode ^
       rejected.hashCode ^
+      outdated.hashCode ^
       streaming.hashCode ^
       engine.hashCode ^
       devices.hashCode ^
@@ -462,6 +490,7 @@ class HubStateDto {
           bytes == other.bytes &&
           authFailures == other.authFailures &&
           rejected == other.rejected &&
+          outdated == other.outdated &&
           streaming == other.streaming &&
           engine == other.engine &&
           devices == other.devices &&
@@ -505,6 +534,19 @@ class PeerDto {
   final double meanLatencyMs;
   final double maxLatencyMs;
 
+  /// Paused from this hub.
+  final bool held;
+
+  /// Nothing is playing on the device, or it was paused there.
+  final bool paused;
+
+  /// Buffer depth being steered for. Grows on a jittery link.
+  final int targetMs;
+
+  /// Packets lost for good, and packets lost but rebuilt from redundancy.
+  final BigInt lost;
+  final BigInt recovered;
+
   const PeerDto({
     required this.deviceId,
     required this.name,
@@ -531,6 +573,11 @@ class PeerDto {
     required this.underruns,
     required this.meanLatencyMs,
     required this.maxLatencyMs,
+    required this.held,
+    required this.paused,
+    required this.targetMs,
+    required this.lost,
+    required this.recovered,
   });
 
   static Future<PeerDto> default_() =>
@@ -562,7 +609,12 @@ class PeerDto {
       level.hashCode ^
       underruns.hashCode ^
       meanLatencyMs.hashCode ^
-      maxLatencyMs.hashCode;
+      maxLatencyMs.hashCode ^
+      held.hashCode ^
+      paused.hashCode ^
+      targetMs.hashCode ^
+      lost.hashCode ^
+      recovered.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -593,7 +645,12 @@ class PeerDto {
           level == other.level &&
           underruns == other.underruns &&
           meanLatencyMs == other.meanLatencyMs &&
-          maxLatencyMs == other.maxLatencyMs;
+          maxLatencyMs == other.maxLatencyMs &&
+          held == other.held &&
+          paused == other.paused &&
+          targetMs == other.targetMs &&
+          lost == other.lost &&
+          recovered == other.recovered;
 }
 
 /// A pairing that is waiting for the user.
@@ -695,7 +752,7 @@ class SourceMeterDto {
           stale == other.stale;
 }
 
-/// Configuration for the Android sender.
+/// Configuration for the sending side.
 class SourceStartDto {
   /// Host name or address of the hub, from NsdManager or typed by the user.
   final String hub;
@@ -707,14 +764,26 @@ class SourceStartDto {
   final String name;
   final String platform;
 
-  /// Stable identity label; persisted by the app so re-pairing is not needed.
+  /// A per-install secret the app generated itself and keeps in private storage;
+  /// hashed into this phone's key pair, so it must be unguessable and it must
+  /// survive restarts. `Settings.Secure.ANDROID_ID` is neither private nor high
+  /// entropy: do not use it. Empty falls back to a fixed label (re-pair every run).
   final String identity;
   final bool preferOpus;
   final int bitrate;
 
-  /// Approval can take a while (a human presses a button). This is how long
-  /// [`start_source`] waits before returning `awaitingHub`.
+  /// How long a human on the hub has to press Allow.
   final BigInt approvalTimeoutMs;
+
+  /// Where known hubs are remembered, with their keys. Empty keeps nothing.
+  final String storePath;
+
+  /// Refuse any hub but the one with this fingerprint. Empty accepts any.
+  final String expectFingerprint;
+
+  /// Capture what this computer is playing. Phones capture on their own thread
+  /// and leave this off.
+  final bool loopback;
 
   const SourceStartDto({
     required this.hub,
@@ -725,6 +794,9 @@ class SourceStartDto {
     required this.preferOpus,
     required this.bitrate,
     required this.approvalTimeoutMs,
+    required this.storePath,
+    required this.expectFingerprint,
+    required this.loopback,
   });
 
   static Future<SourceStartDto> default_() =>
@@ -739,7 +811,10 @@ class SourceStartDto {
       identity.hashCode ^
       preferOpus.hashCode ^
       bitrate.hashCode ^
-      approvalTimeoutMs.hashCode;
+      approvalTimeoutMs.hashCode ^
+      storePath.hashCode ^
+      expectFingerprint.hashCode ^
+      loopback.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -753,32 +828,49 @@ class SourceStartDto {
           identity == other.identity &&
           preferOpus == other.preferOpus &&
           bitrate == other.bitrate &&
-          approvalTimeoutMs == other.approvalTimeoutMs;
+          approvalTimeoutMs == other.approvalTimeoutMs &&
+          storePath == other.storePath &&
+          expectFingerprint == other.expectFingerprint &&
+          loopback == other.loopback;
 }
 
 /// Everything the phone screen renders, in one poll.
 class SourceStateDto {
   final bool running;
 
-  /// idle | connecting | verifyingSas | awaitingHub | live | lost | rejected:*
+  /// idle | connecting | verifying | waiting for approval | live | lost | rejected
   final String state;
   final String hub;
   final String fingerprint;
   final String sas;
   final String codec;
-  final int streamId;
-  final int datagramBytes;
+  final String hubName;
   final BigInt packets;
   final BigInt bytes;
   final BigInt encodeUs;
-  final BigInt lastSeq;
 
   /// Milliseconds of captured PCM still waiting in the queue.
   final BigInt queueMs;
 
-  /// Samples thrown away because the queue was full — the stutter counter.
+  /// 10 ms blocks thrown away because the network could not keep up.
   final BigInt droppedFrames;
   final String error;
+
+  /// Round trip to the hub. Negative until measured.
+  final double rttMs;
+  final int reconnects;
+
+  /// Peak of the last captured block, for a meter.
+  final double level;
+
+  /// Paused from this device.
+  final bool paused;
+
+  /// Nothing is playing, so nothing is being sent.
+  final bool idle;
+
+  /// Buffer the hub asked for.
+  final int bufferMs;
 
   const SourceStateDto({
     required this.running,
@@ -787,15 +879,19 @@ class SourceStateDto {
     required this.fingerprint,
     required this.sas,
     required this.codec,
-    required this.streamId,
-    required this.datagramBytes,
+    required this.hubName,
     required this.packets,
     required this.bytes,
     required this.encodeUs,
-    required this.lastSeq,
     required this.queueMs,
     required this.droppedFrames,
     required this.error,
+    required this.rttMs,
+    required this.reconnects,
+    required this.level,
+    required this.paused,
+    required this.idle,
+    required this.bufferMs,
   });
 
   static Future<SourceStateDto> default_() =>
@@ -809,15 +905,19 @@ class SourceStateDto {
       fingerprint.hashCode ^
       sas.hashCode ^
       codec.hashCode ^
-      streamId.hashCode ^
-      datagramBytes.hashCode ^
+      hubName.hashCode ^
       packets.hashCode ^
       bytes.hashCode ^
       encodeUs.hashCode ^
-      lastSeq.hashCode ^
       queueMs.hashCode ^
       droppedFrames.hashCode ^
-      error.hashCode;
+      error.hashCode ^
+      rttMs.hashCode ^
+      reconnects.hashCode ^
+      level.hashCode ^
+      paused.hashCode ^
+      idle.hashCode ^
+      bufferMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -830,13 +930,17 @@ class SourceStateDto {
           fingerprint == other.fingerprint &&
           sas == other.sas &&
           codec == other.codec &&
-          streamId == other.streamId &&
-          datagramBytes == other.datagramBytes &&
+          hubName == other.hubName &&
           packets == other.packets &&
           bytes == other.bytes &&
           encodeUs == other.encodeUs &&
-          lastSeq == other.lastSeq &&
           queueMs == other.queueMs &&
           droppedFrames == other.droppedFrames &&
-          error == other.error;
+          error == other.error &&
+          rttMs == other.rttMs &&
+          reconnects == other.reconnects &&
+          level == other.level &&
+          paused == other.paused &&
+          idle == other.idle &&
+          bufferMs == other.bufferMs;
 }

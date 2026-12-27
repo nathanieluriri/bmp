@@ -44,6 +44,19 @@ void main() {
       expect(peerNeedsDecision(fakePeer()), isFalse);
     });
 
+    test('a pause here, a pause there and a mute read differently', () {
+      expect(peerStatus(fakePeer(held: true, paused: true)), 'paused here');
+      expect(peerStatus(fakePeer(paused: true)), 'nothing playing');
+      expect(peerStatus(fakePeer(paused: true, muted: true)), 'muted');
+    });
+
+    test('link quality counts only what could be heard as bad', () {
+      expect(linkQuality(fakePeer(packets: 20)), 'measuring');
+      expect(linkQuality(fakePeer(packets: 10000)), 'good Wi-Fi');
+      expect(linkQuality(fakePeer(packets: 10000, recovered: 900)), 'fair Wi-Fi');
+      expect(linkQuality(fakePeer(packets: 10000, lost: 500)), 'poor Wi-Fi');
+    });
+
     test('muted beats streaming, silent beats both', () {
       expect(peerStatus(fakePeer(muted: true)), 'muted');
       expect(peerStatus(fakePeer(stale: true, muted: true)), 'silent');

@@ -1,7 +1,7 @@
 /// Presentation logic that belongs to neither Flutter nor Rust.
 ///
 /// Everything here is a pure function over the bridge DTOs, which is what makes
-/// it unit-testable on any machine — `flutter test` runs these without the
+/// it unit-testable on any machine: `flutter test` runs these without the
 /// native library.
 library;
 
@@ -57,6 +57,10 @@ extension PeerCounterAccess on PeerDto {
   int get bufferDepthMs => depthMs.toInt();
 
   int get underrunCount => underruns.toInt();
+
+  int get lostCount => lost.toInt();
+
+  int get recoveredCount => recovered.toInt();
 }
 
 extension SourceCounterAccess on SourceStateDto {
@@ -69,8 +73,6 @@ extension SourceCounterAccess on SourceStateDto {
   int get dropCount => droppedFrames.toInt();
 
   int get encodeMicros => encodeUs.toInt();
-
-  int get sequence => lastSeq.toInt();
 }
 
 /// Gain the mixer accepts. Above 1.0 the limiter is what stops clipping, so the
@@ -94,7 +96,7 @@ const int _canonicalSampleRate = 48000;
 /// `"137 kbit/s"` over the window a peer actually streamed, not hub uptime.
 ///
 /// Dividing a peer's byte total by engine uptime under-reports the rate for any
-/// phone that joined after the hub launched — it spread the bytes over seconds
+/// phone that joined after the hub launched: it spread the bytes over seconds
 /// it was silent. `framesIn` is that peer's own received audio frames at the
 /// canonical rate, so it is the honest denominator.
 String formatStreamingBitrate(int bytes, int framesIn) {
@@ -122,10 +124,10 @@ String bufferingLabel(int ms) {
   if (ms <= 0) {
     return 'no backlog';
   }
-  if (ms < 250) {
+  if (ms < 150) {
     return '$ms ms queued';
   }
-  return 'backlog ${formatMs(ms)} — the network is behind';
+  return '${formatMs(ms)} behind, the network cannot keep up';
 }
 
 /// One-word status for a peer row, in the order the user cares about.
@@ -136,8 +138,14 @@ String peerStatus(PeerDto p) {
   if (p.stale) {
     return 'silent';
   }
+  if (p.held) {
+    return 'paused here';
+  }
   if (p.muted) {
     return 'muted';
+  }
+  if (p.paused) {
+    return 'nothing playing';
   }
   if (p.streaming) {
     return 'streaming';
@@ -148,17 +156,34 @@ String peerStatus(PeerDto p) {
 /// Whether the hub screen should show an "Allow" button for this peer.
 bool peerNeedsDecision(PeerDto p) => !p.accepted;
 
-/// What the sender's state string means to a person holding a phone.
+/// What the sender's state string means to a person holding the device.
 String sourceStateHint(String state) => switch (state) {
-      'idle' => 'Not connected.',
-      'connecting' => 'Saying hello to the PC…',
-      'verifying' => 'Compare the code on both screens, then continue.',
-      'waiting for approval' => 'Waiting for someone to press Allow on the PC.',
-      'live' => 'Streaming.',
-      'lost' => 'The PC stopped answering.',
-      'rejected' => 'The PC refused this pairing.',
+      'idle' => 'Not sending.',
+      'connecting' => 'Saying hello…',
+      'verifying' => 'Check that both screens show the same code.',
+      'waiting for approval' =>
+        'Check the code matches, then press Allow on the other device.',
+      'live' => 'Sending.',
+      'lost' => 'Connection lost, trying again…',
+      'rejected' => 'The other device refused.',
       _ => state,
     };
+
+/// How well the link is doing, in words, from what the hub measures.
+String linkQuality(PeerDto p) {
+  final total = p.audioPacketCount + p.lostCount + p.recoveredCount;
+  if (total < 100) {
+    return 'measuring';
+  }
+  final audible = p.lostCount / total;
+  if (audible > 0.01) {
+    return 'poor Wi-Fi';
+  }
+  if (audible > 0.001 || p.recoveredCount / total > 0.03) {
+    return 'fair Wi-Fi';
+  }
+  return 'good Wi-Fi';
+}
 
 /// True when a source is sending audio the hub can play.
 bool isLive(String state) => state == 'live';
@@ -166,27 +191,27 @@ bool isLive(String state) => state == 'live';
 /// A short, stable label for a device dropdown entry.
 String deviceLabel(DeviceDto d) => d.usable
     ? d.summary
-    : '${d.summary} — not usable by BMP';
+    : '${d.summary} (not usable by BMP)';
 
 /// Which pairing step the hub screen is in, so it can show one instruction at a
 /// time instead of a wall of numbers.
 String hubHint(HubStateDto s) {
   if (!s.running) {
-    return 'Start the hub to let this PC accept audio from a phone.';
+    return 'Start the hub and any paired device can play here.';
   }
   if (s.pending.isNotEmpty) {
     final p = s.pending.first;
-    return '${p.name} wants to stream. Check its code is ${p.sas}, then Allow or Deny.';
+    return '${p.name} wants to play here. Check its code is ${p.sas}, then Allow or Deny.';
   }
   if (!s.hasBackend && !s.recording) {
     return 'No audio output device found. Pick one, or connect headphones.';
   }
   if (s.peers.isEmpty) {
-    return 'Waiting for a paired phone to connect.';
+    return 'Waiting for a device to connect.';
   }
-  final live = s.peers.where((p) => p.streaming).length;
+  final live = s.peers.where((p) => p.streaming && !p.held && !p.paused).length;
   if (live == 0) {
-    return 'Connected, but nothing is streaming yet.';
+    return 'Connected, nothing is playing right now.';
   }
   return 'Playing $live stream${live == 1 ? '' : 's'} through ${s.engine.device}.';
 }

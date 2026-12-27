@@ -1,8 +1,8 @@
-/// The desktop hub screen's model: start/stop, pairing decisions, per-source
+/// The hub screen's model: start/stop, pairing decisions, per-source
 /// mixing, and a polled snapshot of everything else.
 ///
 /// It owns no widgets and reaches Rust only through [`BmpBackend`], so the whole
-/// flow — including the approval sequence acceptance criterion 2 depends on — is
+/// flow, including the approval sequence acceptance criterion 2 depends on, is
 /// exercisable in `flutter test` with a fake.
 library;
 
@@ -19,6 +19,8 @@ class HubController extends ChangeNotifier {
     required this.storePath,
     this.name = 'BMP Hub',
     this.port = 48090,
+    this.onStarted,
+    this.onStopped,
     this.requirePairing = true,
     this.maxSources = 4,
     this.bufferMs = 80,
@@ -30,33 +32,27 @@ class HubController extends ChangeNotifier {
 
   final BmpBackend _backend;
 
-  /// Where paired phones are remembered. Given by the app's documents dir.
+  /// Lets the platform keep the hub alive, for instance with a service.
+  final Future<void> Function()? onStarted;
+  final Future<void> Function()? onStopped;
+
+  /// Where paired devices are remembered.
   final String storePath;
-  final String name;
+  String name;
   final int port;
   final bool requirePairing;
   final int maxSources;
+  /// The playout buffer to aim for. The hub grows it by itself on a bad link.
   int bufferMs;
   final String identity;
   final bool announce;
-
-  /// The balanced target the toggle returns to when low-latency mode is off.
-  static const int defaultBufferMs = 80;
-
-  /// The tight target for low-latency mode. Below the Rust-side default, so
-  /// `start_hub` also shrinks the output callback period and the phone drops
-  /// its in-band FEC — one switch, retuned end to end.
-  static const int lowLatencyBufferMs = 40;
-
-  /// Whether the hub is running with a sub-default (low-latency) buffer.
-  bool get lowLatency => bufferMs < defaultBufferMs;
 
   /// Diagnostic mode: capture the mix to this WAV instead of playing it. Empty
   /// means play normally.
   final String recordPath;
   final Duration pollInterval;
 
-  /// The endpoint to open. Empty means the system default. Restart required.
+  /// The endpoint to open. Empty follows the system default.
   String preferredDevice = '';
 
   HubStateDto? _state;
@@ -132,27 +128,41 @@ class HubController extends ChangeNotifier {
           announce: announce,
           identity: identity,
         ));
+        try {
+          await onStarted?.call();
+        } catch (_) {
+          // Without the platform's half nothing would be audible.
+          await _backend.stopHub();
+          rethrow;
+        }
       }, 'could not start the hub');
 
   Future<void> stop() => _guard(() async {
         _state = await _backend.stopHub();
+        await onStopped?.call();
       }, 'could not stop the hub');
 
-  /// Switch between the balanced and low-latency playout buffers. Restarting
-  /// reopens the engine, so both the smaller jitter buffer and the smaller
-  /// output callback period take effect immediately rather than on the next
-  /// manual start. If the hub is not running this only stages the setting.
-  Future<void> setLowLatency(bool on) async {
-    if (lowLatency == on) {
+  /// Change the playout buffer. A running hub is reopened, because the output
+  /// device's own period depends on it; connected devices reconnect by themselves.
+  Future<void> setBufferMs(int ms) async {
+    if (bufferMs == ms) {
       return;
     }
-    bufferMs = on ? lowLatencyBufferMs : defaultBufferMs;
-    if (!running) {
-      notifyListeners();
-      return;
+    bufferMs = ms;
+    await _reopen();
+  }
+
+  Future<void> setDevice(String device) async {
+    preferredDevice = device;
+    await _reopen();
+  }
+
+  Future<void> _reopen() async {
+    notifyListeners();
+    if (running) {
+      await stop();
+      await start();
     }
-    await stop();
-    await start();
   }
 
   Future<void> refreshDevices() => _guard(() async {
@@ -174,6 +184,14 @@ class HubController extends ChangeNotifier {
 
   void setMuted(String deviceId, bool muted) =>
       _command(() => _backend.setPeerMuted(deviceId, muted));
+
+  /// Pause or resume one device. Takes effect here at once, and the device is asked
+  /// to pause its player.
+  void setHeld(String deviceId, bool held) =>
+      _command(() => _backend.holdPeer(deviceId, held));
+
+  void skip(String deviceId, {required bool forward}) =>
+      _command(() => _backend.skipTrack(deviceId, forward: forward));
 
   void setAllMuted(bool muted) => _command(() {
         _backend.setAllMuted(muted);

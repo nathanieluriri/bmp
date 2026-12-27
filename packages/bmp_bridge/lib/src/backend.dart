@@ -80,12 +80,17 @@ abstract class BmpBackend {
 
   void setAllMuted(bool muted);
 
+  /// Pause or resume one device from the hub.
+  bool holdPeer(String deviceId, bool on);
+
+  bool skipTrack(String deviceId, {required bool forward});
+
   // -- source side --
   Future<SourceStateDto> startSource(SourceStartDto cfg);
 
   SourceStateDto sourceState();
 
-  int pushPcm(List<double> samples);
+  void pauseSource(bool on);
 
   Future<SourceStateDto> stopSource();
 
@@ -142,6 +147,14 @@ class FrbBmpBackend implements BmpBackend {
   void setAllMuted(bool muted) => frb.setAllMuted(muted: muted);
 
   @override
+  bool holdPeer(String deviceId, bool on) =>
+      frb.holdPeer(deviceId: deviceId, on_: on);
+
+  @override
+  bool skipTrack(String deviceId, {required bool forward}) =>
+      frb.skipTrack(deviceId: deviceId, forward: forward);
+
+  @override
   Future<SourceStateDto> startSource(SourceStartDto cfg) =>
       frb.startSource(cfg: cfg);
 
@@ -149,7 +162,7 @@ class FrbBmpBackend implements BmpBackend {
   SourceStateDto sourceState() => frb.sourceState();
 
   @override
-  int pushPcm(List<double> samples) => frb.pushPcm(samples: samples);
+  void pauseSource(bool on) => frb.pauseSource(on_: on);
 
   @override
   Future<SourceStateDto> stopSource() => frb.stopSource();

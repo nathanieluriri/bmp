@@ -26,6 +26,11 @@ PeerDto fakePeer({
   int lastRxMs = 4,
   int depthMs = 82,
   int underruns = 0,
+  bool held = false,
+  bool paused = false,
+  int lost = 0,
+  int recovered = 0,
+  double level = 0.42,
 }) =>
     PeerDto(
       deviceId: deviceId,
@@ -49,10 +54,15 @@ PeerDto fakePeer({
       gain: gain,
       muted: muted,
       depthMs: BigInt.from(depthMs),
-      level: 0.42,
+      level: level,
       underruns: BigInt.from(underruns),
       meanLatencyMs: 74.5,
       maxLatencyMs: 121.0,
+      held: held,
+      paused: paused,
+      targetMs: 80,
+      lost: BigInt.from(lost),
+      recovered: BigInt.from(recovered),
     );
 
 PendingDto fakePending({
@@ -137,6 +147,7 @@ EngineDto fakeEngine({
       peak: 0.54,
       meanLatencyMs: 74.5,
       maxLatencyMs: 121.0,
+      outputMs: 20,
       sources: sources,
     );
 
@@ -165,6 +176,7 @@ HubStateDto fakeHubState({
       bytes: BigInt.from(bytes),
       authFailures: BigInt.zero,
       rejected: BigInt.zero,
+      outdated: BigInt.zero,
       streaming: peers.where((p) => p.streaming).length,
       engine: engineState ?? fakeEngine(running: running),
       devices: [fakeDevice()],
@@ -185,6 +197,11 @@ SourceStateDto fakeSourceState({
   int queueMs = 12,
   int droppedFrames = 0,
   String error = '',
+  bool paused = false,
+  bool idle = false,
+  double level = 0.4,
+  double rttMs = 4.2,
+  int reconnects = 0,
 }) =>
     SourceStateDto(
       running: running,
@@ -193,15 +210,19 @@ SourceStateDto fakeSourceState({
       fingerprint: 'DB94-0E0F-38ED-9B88',
       sas: sas,
       codec: codec,
-      streamId: 1,
-      datagramBytes: 188,
+      hubName: running ? 'Living Room PC' : '',
       packets: BigInt.from(packets),
       bytes: BigInt.from(bytes),
       encodeUs: BigInt.from(75),
-      lastSeq: BigInt.from(packets),
       queueMs: BigInt.from(queueMs),
       droppedFrames: BigInt.from(droppedFrames),
       error: error,
+      paused: paused,
+      idle: idle,
+      level: level,
+      rttMs: rttMs,
+      reconnects: reconnects,
+      bufferMs: 80,
     );
 
 /// Records commands and replays scripted snapshots.
@@ -219,10 +240,21 @@ class FakeBmpBackend implements BmpBackend {
   List<DeviceDto> deviceList = [fakeDevice()];
   Object? failOn;
 
-  /// The jitter/playout buffer the last `startHub` asked for, so a test can prove
-  /// the low-latency toggle actually reaches the config (the call string stays
-  /// stable for the other assertions).
-  int? lastBufferMs;
+  /// What the last `startHub` asked for.
+  HubStartDto? lastHub;
+
+  int? get lastBufferMs => lastHub?.bufferMs;
+  SourceStartDto? lastSource;
+  List<FoundHubDto> hubs = [
+    const FoundHubDto(
+      name: 'Living Room PC',
+      host: '192.168.1.10',
+      port: 48090,
+      fingerprint: 'DB94-0E0F-38ED-9B88',
+      version: '0.1.0',
+      compatible: true,
+    ),
+  ];
 
   void _maybeThrow(String what) {
     if (failOn == what) {
@@ -233,7 +265,7 @@ class FakeBmpBackend implements BmpBackend {
   @override
   Future<HubStateDto> startHub(HubStartDto cfg) async {
     calls.add('startHub:${cfg.port}:${cfg.requirePairing}');
-    lastBufferMs = cfg.bufferMs;
+    lastHub = cfg;
     _maybeThrow('startHub');
     hubStateValue = fakeHubState(running: true);
     return hubStateValue;
@@ -298,8 +330,21 @@ class FakeBmpBackend implements BmpBackend {
   void setAllMuted(bool muted) => calls.add('allMuted:$muted');
 
   @override
+  bool holdPeer(String deviceId, bool on) {
+    calls.add('hold:$deviceId:$on');
+    return true;
+  }
+
+  @override
+  bool skipTrack(String deviceId, {required bool forward}) {
+    calls.add('skip:$deviceId:$forward');
+    return true;
+  }
+
+  @override
   Future<SourceStateDto> startSource(SourceStartDto cfg) async {
     calls.add('startSource:${cfg.hub}:${cfg.port}');
+    lastSource = cfg;
     _maybeThrow('startSource');
     sourceStateValue = fakeSourceState(running: true, state: 'waiting for approval');
     return sourceStateValue;
@@ -309,12 +354,12 @@ class FakeBmpBackend implements BmpBackend {
   SourceStateDto sourceState() => sourceStateValue;
 
   @override
-  int pushPcm(List<double> samples) {
-    calls.add('pushPcm:${samples.length}');
-    sourceStateValue = sourceStateValue.copyWithPackets(
-      sourceStateValue.packets.toInt() + 1,
-    );
-    return 20;
+  void pauseSource(bool on) {
+    calls.add('pauseSource:$on');
+    sourceStateValue = fakeSourceState(
+        running: sourceStateValue.running,
+        state: sourceStateValue.state,
+        paused: on);
   }
 
   @override
@@ -327,19 +372,11 @@ class FakeBmpBackend implements BmpBackend {
   @override
   Future<List<FoundHubDto>> scanHubs(Duration timeout) async {
     calls.add('scanHubs:${timeout.inMilliseconds}');
-    return [
-      FoundHubDto(
-        name: 'Living Room PC',
-        host: '192.168.1.10',
-        port: 48090,
-        fingerprint: 'DB94-0E0F-38ED-9B88',
-        version: '0.1.0',
-      ),
-    ];
+    return hubs;
   }
 
   @override
-  String version() => 'bmp 0.1.0 (protocol v1)';
+  String version() => 'bmp 0.1.0 (protocol v2)';
 
   @override
   String codecs() => 'opus, pcm-s16, aes-256-gcm';
@@ -364,6 +401,7 @@ extension on HubStateDto {
         bytes: bytes,
         authFailures: authFailures,
         rejected: rejected,
+        outdated: outdated,
         streaming: streaming,
         engine: engine,
         devices: devices,
@@ -372,25 +410,5 @@ extension on HubStateDto {
         recordPath: recordPath,
         recordedMs: recordedMs,
         notice: notice,
-      );
-}
-
-extension on SourceStateDto {
-  SourceStateDto copyWithPackets(int packets) => SourceStateDto(
-        running: running,
-        state: state,
-        hub: hub,
-        fingerprint: fingerprint,
-        sas: sas,
-        codec: codec,
-        streamId: streamId,
-        datagramBytes: datagramBytes,
-        packets: BigInt.from(packets),
-        bytes: bytes,
-        encodeUs: encodeUs,
-        lastSeq: BigInt.from(packets),
-        queueMs: queueMs,
-        droppedFrames: droppedFrames,
-        error: error,
       );
 }
