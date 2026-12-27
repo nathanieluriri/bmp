@@ -197,7 +197,10 @@ class CaptureService : Service() {
         token.registerCallback(object : MediaProjection.Callback() {
             // The user pressed Stop in the system's own sheet, or locked the phone
             // on a version that ends the session then.
-            override fun onStop() = finish(null)
+            // Our own stop() also lands here, after a new session may have begun.
+            override fun onStop() {
+                if (projection === token) finish(null)
+            }
         }, main)
         projection = token
 

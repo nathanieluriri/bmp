@@ -68,6 +68,7 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         channel?.setMethodCallHandler(null)
         channel = null
+        consent = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
