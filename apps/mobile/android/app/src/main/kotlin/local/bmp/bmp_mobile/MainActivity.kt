@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -53,6 +54,16 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        /// Allow or Don't allow, pressed on the notification. Without the app's
+        /// engine there is nobody to decide, so the notification stays.
+        fun answer(id: String, allow: Boolean) {
+            main.post {
+                val ch = channel ?: return@post
+                ch.invokeMethod("answer", mapOf("id" to id, "allow" to allow))
+                current?.getSystemService(NotificationManager::class.java)?.cancel(ASK_NOTIFICATION)
+            }
+        }
+
         fun askForMicrophone() {
             current?.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
         }
@@ -64,7 +75,7 @@ class MainActivity : FlutterActivity() {
 
     /// A device waiting to be allowed, and its code. The app shows its own card,
     /// so the notification only appears while the app is out of sight.
-    private var asking = "" to ""
+    private var asking = Triple("", "", "")
 
     private var splashGone = false
     private var waitingForSplash: MethodChannel.Result? = null
@@ -145,14 +156,18 @@ class MainActivity : FlutterActivity() {
             }
             "stopHub" -> {
                 stopService(Intent(this, HubService::class.java))
-                ask("", "")
+                ask("", "", "")
                 result.success(null)
             }
             "hubNews" -> {
                 val news = call.arguments as? Map<*, *>
                 val names = (news?.get("playing") as? List<*>).orEmpty().filterIsInstance<String>()
                 HubService.running?.show(names, news?.get("held") == true)
-                ask(news?.get("asking") as? String ?: "", news?.get("code") as? String ?: "")
+                ask(
+                    news?.get("id") as? String ?: "",
+                    news?.get("asking") as? String ?: "",
+                    news?.get("code") as? String ?: "",
+                )
                 result.success(null)
             }
             "sendingTo" -> {
@@ -275,16 +290,27 @@ class MainActivity : FlutterActivity() {
         super.onPause()
     }
 
-    private fun ask(name: String, code: String) {
-        if (asking != name to code) {
-            asking = name to code
+    private fun ask(id: String, name: String, code: String) {
+        val now = Triple(id, name, code)
+        if (asking != now) {
+            asking = now
             showAsk()
         }
     }
 
+    private fun answerIntent(id: String, allow: Boolean) = PendingIntent.getBroadcast(
+        this,
+        if (allow) 1 else 2,
+        Intent(this, AskReceiver::class.java)
+            .setAction(AskReceiver.ACTION_ANSWER)
+            .putExtra(AskReceiver.EXTRA_ID, id)
+            .putExtra(AskReceiver.EXTRA_ALLOW, allow),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
     private fun showAsk() {
         val manager = getSystemService(NotificationManager::class.java)
-        val (name, code) = asking
+        val (id, name, code) = asking
         if (onScreen || name.isEmpty()) {
             return manager.cancel(ASK_NOTIFICATION)
         }
@@ -302,16 +328,34 @@ class MainActivity : FlutterActivity() {
                 .setLargeIcon(Icon.createWithResource(this, R.drawable.notify_art))
                 .setColor(getColor(R.color.accent))
                 .setContentTitle("Let $name play here?")
-                .setContentText("Allow it only if its screen shows $spaced. Tap to answer.")
+                .setContentText("Allow it only if its screen shows $spaced.")
                 .setStyle(Notification.BigTextStyle())
                 .setContentIntent(openApp())
                 .setAutoCancel(true)
                 .setTimeoutAfter(120_000)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(hidden)
+                .apply {
+                    if (id.isNotEmpty()) {
+                        addAction(answerAction("Don't allow", id, false))
+                        addAction(answerAction("Allow", id, true))
+                    }
+                }
                 .build(),
         )
     }
+
+    /// Allowing needs the phone unlocked: a locked phone must not let a stranger in.
+    private fun answerAction(label: String, id: String, allow: Boolean) =
+        Notification.Action.Builder(
+            Icon.createWithResource(this, R.drawable.ic_stat_bmp),
+            label,
+            answerIntent(id, allow),
+        ).apply {
+            if (allow && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setAuthenticationRequired(true)
+            }
+        }.build()
 
     override fun onDestroy() {
         holdMulticast(false)

@@ -81,6 +81,10 @@ void main() {
     await settle(tester);
     expect(phone.calls.where((c) => c == 'hub:Office PC:false:Galaxy A54:112233'),
         hasLength(1));
+    phone.onAnswer!('aabbccddeeff0011', true);
+    expect(backend.calls, contains('approve:aabbccddeeff0011'));
+    phone.onAnswer!('somebody-else', false);
+    expect(backend.calls, isNot(contains('deny:somebody-else')));
 
     backend.hubStateValue = fakeHubState(
         peers: [fakePeer(name: 'Office PC', platform: 'windows', held: true)]);

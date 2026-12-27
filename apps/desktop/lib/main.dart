@@ -8,6 +8,8 @@ import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'windows.dart';
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // A missing native library must leave a window that says so, not a blank one.
@@ -20,7 +22,7 @@ Future<void> main() async {
   final documents = await getApplicationDocumentsDirectory();
   runApp(BmpApp(
     backend: const FrbBmpBackend(),
-    platform: BmpPlatform(),
+    platform: WindowsPlatform(),
     deviceName: Platform.localHostname,
     directory: documents.path,
     findAddress: primaryLanIPv4,

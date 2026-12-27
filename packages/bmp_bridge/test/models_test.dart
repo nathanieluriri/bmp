@@ -57,6 +57,13 @@ void main() {
       expect(linkQuality(fakePeer(packets: 10000, lost: 500)), 'poor Wi-Fi');
     });
 
+    test('the sender rates its link by the round trip', () {
+      expect(sendQuality(fakeSourceState(rttMs: 0)), 'measuring');
+      expect(sendQuality(fakeSourceState(rttMs: 12)), 'good Wi-Fi');
+      expect(sendQuality(fakeSourceState(rttMs: 70)), 'fair Wi-Fi');
+      expect(sendQuality(fakeSourceState(rttMs: 300)), 'weak Wi-Fi');
+    });
+
     test('muted beats streaming, silent beats both', () {
       expect(peerStatus(fakePeer(muted: true)), 'muted');
       expect(peerStatus(fakePeer(stale: true, muted: true)), 'silent');

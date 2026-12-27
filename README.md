@@ -192,7 +192,10 @@ The notifications say where the sound goes. Sending asks Android 16 for a Live U
 (`POST_PROMOTED_NOTIFICATIONS`, a chip in the status bar); older versions show the
 same card. Playing here fills the media session, so the lock screen and Quick
 Settings player name the device that is playing. A device asking to play while the
-app is out of sight gets a heads-up with its code, hidden on a locked screen.
+app is out of sight gets a heads-up with its code, hidden on a locked screen, and
+Allow and Don't allow buttons (Allow needs the phone unlocked). On Windows the same
+request shows a Windows notification and flashes the taskbar button while BMP is not
+in front, drawn by the runner with `Shell_NotifyIcon`, so no extra library ships.
 
 A `buildBmpBridge` Gradle task hooked to `preBuild` cross-compiles the engine and
 installs `libbmp_bridge.so` into `src/main/jniLibs/arm64-v8a/`, so the APK is

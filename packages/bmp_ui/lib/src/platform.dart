@@ -41,12 +41,21 @@ class BmpPlatform extends ChangeNotifier {
   /// What this hub is doing, for the system's own notification: who is playing,
   /// and who is waiting to be allowed, with the code to compare.
   Future<void> hubChanged(HubNews news) async {}
+
+  /// Set by the app: the system's own notification answered a device's request.
+  void Function(String deviceId, bool allow)? onAnswer;
 }
 
 /// What the hub's notification should say.
 @immutable
 class HubNews {
-  const HubNews({this.playing = const [], this.held = false, this.asking = '', this.code = ''});
+  const HubNews({
+    this.playing = const [],
+    this.held = false,
+    this.asking = '',
+    this.code = '',
+    this.askingId = '',
+  });
 
   /// Devices whose sound is coming out here now.
   final List<String> playing;
@@ -57,6 +66,7 @@ class HubNews {
   /// A device waiting to be allowed, and its code.
   final String asking;
   final String code;
+  final String askingId;
 
   @override
   bool operator ==(Object other) =>
@@ -64,8 +74,9 @@ class HubNews {
       listEquals(other.playing, playing) &&
       other.held == held &&
       other.asking == asking &&
-      other.code == code;
+      other.code == code &&
+      other.askingId == askingId;
 
   @override
-  int get hashCode => Object.hash(Object.hashAll(playing), held, asking, code);
+  int get hashCode => Object.hash(Object.hashAll(playing), held, asking, code, askingId);
 }

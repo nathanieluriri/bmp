@@ -226,10 +226,35 @@ class _Waiting extends StatelessWidget {
           Text('Ready to play', textAlign: TextAlign.center, style: Look.display),
           const SizedBox(height: 10),
           Text(
-            'On the other device, open BMP, choose "On another device" and pick $here.',
+            'On the other device, open BMP, choose "On another device" and pick',
             key: const Key('hint'),
             textAlign: TextAlign.center,
             style: Look.body.copyWith(color: Look.dim),
+          ),
+          const SizedBox(height: 14),
+          Center(
+            child: Container(
+              key: const Key('this-name'),
+              padding: const EdgeInsets.fromLTRB(10, 8, 16, 8),
+              decoration: BoxDecoration(
+                color: const Color(0x14FFFFFF),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: const Color(0x29FFFFFF)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DeviceTile('', art: Art.device(isPhone), size: 28),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(here,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Look.heading),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       );

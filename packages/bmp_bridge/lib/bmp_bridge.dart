@@ -32,6 +32,7 @@ export 'src/models.dart'
         linkQuality,
         peerNeedsDecision,
         peerStatus,
+        sendQuality,
         sourceStateHint;
 export 'src/rust/api.dart'
     show

@@ -209,6 +209,15 @@ void main() {
     expect(find.text('Paused'), findsOneWidget);
   });
 
+  testWidgets('the sending controls say what they do, and the Wi-Fi is rated',
+      (tester) async {
+    await mount(tester, state: fakeSourceState());
+    for (final word in ['Stop', 'Pause', 'Also here']) {
+      expect(find.text(word), findsOneWidget, reason: word);
+    }
+    expect(find.text('Good Wi-Fi'), findsOneWidget);
+  });
+
   testWidgets('stop ends the sending and the screen capture', (tester) async {
     final h = await mount(tester, state: fakeSourceState());
     await tester.tap(find.byKey(const Key('disconnect')));
