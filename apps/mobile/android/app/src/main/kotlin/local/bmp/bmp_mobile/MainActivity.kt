@@ -1,222 +1,216 @@
 package local.bmp.bmp_mobile
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.security.SecureRandom
 
-/// The phone's bridge to Android's audio capture.
-///
-/// Three channels, all narrow on purpose (spec §8.3 keeps the Flutter/Rust
-/// boundary small — this one is Kotlin/Dart, and the same rule applies because
-/// every sample crosses it twice):
-///
-///  * `bmp.local.bmp/capture` — control: consent, start, stop, and the two
-///    identity strings the hub shows on its peer row.
-///  * `bmp.local.bmp/audio`   — s16le PCM blocks, 48 kHz stereo.
-///  * `bmp.local.bmp/net`     — the Wi-Fi multicast lock the Rust mDNS socket
-///    needs before it can hear a hub's reply.
-///
-/// The projection itself lives in [CaptureService], not here: since Android 14,
-/// `getMediaProjection` only answers when a `mediaProjection` foreground service
-/// is already running, and a capture that survives the screen going off has to be
-/// a service anyway.
+/// Permissions, consent and the control channel. The audio itself lives in
+/// [CaptureService] and [HubService], which outlast this activity.
 class MainActivity : FlutterActivity() {
 
     companion object {
-        const val SAMPLE_RATE = 48000
-        const val CHANNELS = 2
+        private const val CHANNEL = "bmp.local.bmp/device"
+        private const val SECRET_KEY = "bmp_identity_secret"
+        private const val CONSENT = 4711
+        private const val NOTIFICATIONS = 4712
+        private const val MICROPHONE = 4713
 
-        /// One packet's worth: 10 ms at 48 kHz stereo = 480 frames = 960 samples.
-        const val BLOCK_SAMPLES = 960
+        private var channel: MethodChannel? = null
+        private var current: MainActivity? = null
 
-        /// Where the pairing secret lives. Private app storage: no permission needed,
-        /// and it is removed with the app, which is the right lifetime for a key.
-        const val SECRET_KEY = "bmp_identity_secret"
+        /// Whoever asked for the capture, until it runs or has failed.
+        private var consent: MethodChannel.Result? = null
 
-        /// Dart reads this off the EventChannel; the service writes it.
-        @Volatile
-        var sink: EventChannel.EventSink? = null
+        /// Tell the UI what the capture is doing, whoever changed it.
+        fun captureChanged(on: Boolean, error: String?) {
+            main.post {
+                val waiting = consent
+                consent = null
+                when {
+                    waiting == null ->
+                        channel?.invokeMethod("capture", mapOf("on" to on, "error" to error))
+                    on -> waiting.success(null)
+                    else -> waiting.error("failed", error ?: "the capture was ended", null)
+                }
+            }
+        }
 
-        /// Everything platform-channel-related must happen on the main thread.
-        val main = Handler(Looper.getMainLooper())
+        fun askForMicrophone() {
+            current?.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+        }
     }
 
-    private var pendingGrant: MethodChannel.Result? = null
-    private var multicastLock: WifiManager.MulticastLock? = null
+    private var multicast: WifiManager.MulticastLock? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CAPTURE_CHANNEL)
-            .setMethodCallHandler { call, result -> onCaptureCall(call, result) }
-
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL)
-            .setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                    sink = events
-                }
-
-                override fun onCancel(arguments: Any?) {
-                    sink = null
-                }
-            })
-
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NET_CHANNEL)
-            .setMethodCallHandler { call, result -> onNetCall(call, result) }
+        current = this
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).also {
+            it.setMethodCallHandler(::onCall)
+        }
+        if (CaptureService.running == null) {
+            // Left over when the process was killed while the phone was silenced.
+            CaptureService.quiet(this, false)
+        }
     }
 
-    private fun onCaptureCall(call: MethodCall, result: MethodChannel.Result) {
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        channel?.setMethodCallHandler(null)
+        channel = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    private fun onCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            // AudioPlaybackCaptureConfiguration is API 29+.
-            "available" -> result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
             "identity" -> result.success(deviceSecret())
-            "name" -> result.success(Build.MODEL ?: "Android phone")
-            "grant" -> requestConsent(result)
-            "start" -> {
-                if (CaptureService.projection == null) {
-                    result.error("no_projection", "capture consent not granted", null)
-                } else {
-                    startCapture()
-                    result.success(null)
-                }
+            "name" -> result.success(deviceName())
+            // Keys must not travel to another phone inside a backup.
+            "directory" -> result.success(noBackupFilesDir.absolutePath)
+            "capturing" -> result.success(CaptureService.running != null)
+            "startCapture" -> startCapture(result)
+            "stopCapture" -> {
+                stopService(Intent(this, CaptureService::class.java))
+                result.success(null)
             }
-            "stop" -> {
-                stopCapture()
+            "capturePaused" -> {
+                CaptureService.running?.showPaused(call.arguments == true)
+                result.success(null)
+            }
+            "quiet" -> {
+                CaptureService.quiet(this, call.arguments == true)
+                result.success(null)
+            }
+            "startHub" -> {
+                askForNotifications()
+                startForegroundService(
+                    Intent(this, HubService::class.java)
+                        .setAction(HubService.ACTION_BEGIN)
+                        .putExtra(HubService.EXTRA_ADDRESS, call.arguments as? String),
+                )
+                result.success(null)
+            }
+            "stopHub" -> {
+                stopService(Intent(this, HubService::class.java))
+                result.success(null)
+            }
+            "multicast" -> {
+                holdMulticast(call.arguments == true)
                 result.success(null)
             }
             else -> result.notImplemented()
         }
     }
 
-    private fun onNetCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method != "multicast") {
-            result.notImplemented()
-            return
-        }
-        val wifi = getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        if (wifi == null) {
-            result.error("no_wifi", "no Wi-Fi service on this device", null)
-            return
-        }
-        if (call.argument<Boolean>("on") == true) {
-            val lock = multicastLock ?: wifi.createMulticastLock("bmp-mdns").also {
-                it.setReferenceCounted(true)
-                multicastLock = it
+    /// Android drops multicast and broadcast replies unless this is held.
+    private fun holdMulticast(on: Boolean) {
+        val lock = multicast ?: applicationContext.getSystemService(WifiManager::class.java)
+            .createMulticastLock("bmp:scan")
+            .also {
+                it.setReferenceCounted(false)
+                multicast = it
             }
-            if (!lock.isHeld) {
-                lock.acquire()
-            }
-        } else {
-            multicastLock?.takeIf { it.isHeld }?.release()
-        }
-        result.success(null)
+        if (on) lock.acquire() else if (lock.isHeld) lock.release()
     }
 
-    /** This phone's long-term pairing secret: 32 random bytes, generated on first
-     *  launch and kept in the app's private preferences. The Rust side hashes it into
-     *  the key pair the hub memorises, so it has to be both unguessable and durable.
-     *
-     *  `Settings.Secure.ANDROID_ID` was used here originally and is wrong for it: it
-     *  is not secret, it is only 64 bits, it is shared with every app that bothers to
-     *  read it, and it changes on a factory reset or a different signing key — which
-     *  would look like an impersonating device to the hub.
-     *
-     *  Losing this value (clear app data, backup/restore gaps) is a designed outcome:
-     *  the hub reports the phone as `key_changed` and the user approves it again. */
+    private fun deviceName(): String =
+        Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)
+            ?.takeIf { it.isNotBlank() } ?: Build.MODEL ?: "Android phone"
+
+    /// This phone's pairing secret: 32 random bytes made on first launch. Losing it
+    /// (cleared app data) only means approving the phone once more.
     private fun deviceSecret(): String {
         val prefs = getPreferences(Context.MODE_PRIVATE)
         prefs.getString(SECRET_KEY, null)?.takeIf { it.length >= 32 }?.let { return it }
         val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
             .joinToString("") { "%02x".format(it) }
-        prefs.edit().putString(SECRET_KEY, secret).apply()
+        prefs.edit().putString(SECRET_KEY, secret).commit()
         return secret
     }
 
-    private fun requestConsent(result: MethodChannel.Result) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            result.error("too_old", "Android 10 or newer is required to capture audio", null)
+    private fun missing(permission: String) =
+        checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED
+
+    private fun askForNotifications(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            !missing(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            return false
+        }
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS)
+        return true
+    }
+
+    private fun startCapture(result: MethodChannel.Result) {
+        if (CaptureService.running != null) {
+            return result.success(null)
+        }
+        if (consent != null) {
+            return result.error("busy", "the consent request is already open", null)
+        }
+        consent = result
+        // Before Android 12 the capture needs the microphone permission, although
+        // the microphone is never used.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            missing(Manifest.permission.RECORD_AUDIO)
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+        } else if (!askForNotifications()) {
+            askForConsent()
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (consent == null) {
             return
         }
-        if (CaptureService.projection != null) {
-            result.success(null)
-            return
+        when {
+            requestCode == MICROPHONE && missing(Manifest.permission.RECORD_AUDIO) ->
+                captureChanged(false, "Android needs the audio permission to capture sound")
+            requestCode == MICROPHONE || requestCode == NOTIFICATIONS -> askForConsent()
         }
-        if (pendingGrant != null) {
-            result.error("busy", "a consent request is already open", null)
-            return
-        }
-        pendingGrant = result
-        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        startActivityForResult(mgr.createScreenCaptureIntent(), GRANT_REQUEST)
+    }
+
+    private fun askForConsent() {
+        val projection = getSystemService(MediaProjectionManager::class.java)
+        startActivityForResult(projection.createScreenCaptureIntent(), CONSENT)
     }
 
     @Deprecated("Required by the Activity result contract.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != GRANT_REQUEST) {
+        if (requestCode != CONSENT) {
             return
         }
-        val reply = pendingGrant
-        pendingGrant = null
-        if (resultCode != RESULT_OK || data == null) {
-            reply?.error("denied", "capture consent refused on the phone", null)
-            return
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            return captureChanged(false, "capture was not allowed on this phone")
         }
-        // The service must exist before getMediaProjection on Android 14+, so the
-        // token goes to it and the capture starts there.
-        startCaptureService(resultCode, data)
-        reply?.success(null)
-    }
-
-    private fun startCaptureService(resultCode: Int, data: Intent) {
-        val intent = Intent(this, CaptureService::class.java).apply {
-            action = CaptureService.ACTION_GRANT
-            putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode)
-            putExtra(CaptureService.EXTRA_DATA, data)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-    }
-
-    private fun startCapture() {
-        val intent = Intent(this, CaptureService::class.java).apply {
-            action = CaptureService.ACTION_START
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-    }
-
-    private fun stopCapture() {
-        startService(Intent(this, CaptureService::class.java).apply {
-            action = CaptureService.ACTION_STOP
-        })
+        startForegroundService(
+            Intent(this, CaptureService::class.java)
+                .setAction(CaptureService.ACTION_BEGIN)
+                .putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode)
+                .putExtra(CaptureService.EXTRA_DATA, data),
+        )
     }
 
     override fun onDestroy() {
-        multicastLock?.takeIf { it.isHeld }?.release()
-        multicastLock = null
-        stopCapture()
+        holdMulticast(false)
+        if (current === this) current = null
         super.onDestroy()
     }
 }
-
-private const val CAPTURE_CHANNEL = "bmp.local.bmp/capture"
-private const val AUDIO_CHANNEL = "bmp.local.bmp/audio"
-private const val NET_CHANNEL = "bmp.local.bmp/net"
-private const val GRANT_REQUEST = 4711
