@@ -1,13 +1,30 @@
 # BMP — Bluetooth Multipoint
 
-An Android phone plays its media audio through the Bluetooth headphones that are
-already paired to the Windows PC — without touching the PC's own audio.
+Play one device's sound through another, over your own Wi-Fi. A phone can play through
+the Bluetooth headphones already paired to a Windows PC, without touching the PC's own
+audio. It works the other way around too: **either app can send, and either can be the
+server**, phone to phone and PC to PC included.
 
-Media audio captured on Android is sent over the LAN to a hub app on Windows. The
-hub decrypts and decodes it, mixes it into its own audio graph, and hands the mix
-to the Windows output device the user selected (usually a Bluetooth A2DP endpoint).
-Because BMP is just another WASAPI render client, the Windows mixer keeps playing
-everything else natively; BMP never takes over the device.
+- **Receive** makes the device a hub. It plays whatever paired devices send, several at
+  once if you like, each with its own volume, mute, pause and track buttons.
+- **Send** finds hubs on the network, pairs with a six digit code, and sends what the
+  device is playing. Nothing else leaves your network, and no account is involved.
+
+On Windows BMP is just another shared-mode WASAPI client: the Windows mixer keeps
+playing everything else, and BMP never takes over the device.
+
+### How it stays smooth
+
+- Every packet carries the two before it, so one or two lost in a row cost nothing.
+  Only longer gaps are concealed.
+- The buffer grows when the Wi-Fi gets worse and shrinks again when it recovers. Small
+  clock differences between devices are absorbed by playing up to 0.4 percent faster
+  or slower, which is not audible.
+- Captured audio goes straight from the audio thread into Rust. It never waits for the
+  user interface.
+- Pausing is a message, not the absence of data: the hub drops what it had queued, so
+  it goes quiet at once and resumes without playing old audio.
+- A lost connection comes back by itself.
 
 This tree implements **Milestone 1 through Milestone 4** of the product and
 technical specification (§12): repository layout, the Rust audio engine, the
@@ -30,25 +47,28 @@ rust/
     pcm.rs                     sample formats, peak/RMS, block types
     error.rs                   one error type across the stack
   bmp-audio-engine/            the piece that touches the sound card
-    engine.rs                  render pump, per-source ring buffers, resampling
+    engine.rs                  render pump, output lead that adapts to underruns, resampling
     mixer.rs                   sum + per-source gain/mute + master gain + limiter
-    source.rs                  RemoteAudioSource: the handle the network layer feeds
-    jitter.rs                  adaptive depth, PLC (fade, not clicks), drop policy
+    source.rs                  one sender's playout: adaptive target, drift, hold, fades
+    jitter.rs                  reorder window, holes, resync, drop policy
+    loopback.rs                what this PC is playing, for a PC that sends
     resample.rs                linear + band-limited ratio conversion to 48 kHz
-    sink.rs                    CPAL/WASAPI sink trait + a null/offline sink
+    sink.rs                    CPAL/WASAPI, null/offline, and HostSink for Android
     devices.rs                 enumerate outputs, human-readable names
     generator.rs               test tones used by the CLI
     wav.rs                     16-bit and float WAV read/write
     stats.rs                   counters surfaced to the UI
   bmp-networking/              the LAN half
-    transport.rs               UDP sockets, datagram framing, retransmit budget
+    transport.rs               UDP sockets, datagram framing, voice priority (DSCP EF)
     codec.rs                   Opus encode/decode, PCM-S16 fallback
     pairing.rs                 PAKE-ish handshake, consent, trust store (JSON)
     hub.rs                     the receiver: auth, per-peer state, goodbye, timeouts
-    sender.rs                  the transmitter: capture feed, queue, pacing, stats
-    discovery.rs               mDNS announce / browse for _bmp._udp.local.
+    sender.rs                  one session with a hub: pairing, encoding, redundancy
+    uplink.rs                  what apps run: capture queue, pausing, reconnecting
+    discovery.rs               mDNS and broadcast discovery for _bmp._udp.local.
   bmp-bridge/                  flutter_rust_bridge surface — the ONLY crate Flutter links
-    api.rs                     DTOs + start_hub/stop_hub/push_pcm/… (§5 API design)
+    api.rs                     DTOs + start_hub/start_source/… (§5 API design)
+    native.rs                  PCM in and out for the platform's audio threads (JNI)
     frb_generated.rs           codegen output, committed
   bmp-cli/                     devices / tone / wav / hub / source / selftest
 packages/bmp_bridge/           Dart package wrapping the generated bindings
@@ -57,21 +77,19 @@ packages/bmp_bridge/           Dart package wrapping the generated bindings
   lib/testing.dart             fake bridge used by widget tests
   lib/src/rust/                codegen output, committed
   flutter_rust_bridge.yaml     codegen config (rust_input: crate::api)
-apps/desktop/                  Flutter Windows hub app (Dart UI, Rust engine)
-  lib/main.dart                entry + bridge library load
-  lib/hub_page.dart            device picker, consent list, mixers, live stats
+packages/bmp_ui/               the whole UI, shared by both apps
+  lib/src/app.dart             Receive / Send shell; one device is never both
+  lib/src/hub_page.dart        address, delay, output, pairing, per-device controls
+  lib/src/source_page.dart     find, pair, meter, pause
+  lib/src/{controls,effects,motion,theme}.dart   the Sakuga VFX look
+apps/desktop/                  Windows shell
   windows/CMakeLists.txt       builds cargo + copies bmp_bridge.dll next to the exe
-apps/mobile/                   Flutter Android sender app
-  lib/main.dart                entry
-  lib/source_page.dart         scan/pair/approve/SAS/meter UI
-  lib/capture.dart             Dart side of the AudioPlaybackCapture channel
-  android/…/CaptureService.kt  MediaProjection + AudioPlaybackCapture, 48 kHz blocks
-  android/…/MainActivity.kt    channel glue, consent result, multicast lock
+apps/mobile/                   Android shell
+  lib/android.dart             Dart side of the one platform channel
+  android/…/CaptureService.kt  MediaProjection + AudioPlaybackCapture
+  android/…/HubService.kt      AudioTrack, media session, audio focus, locks
+  android/…/Native.kt          the audio threads' direct line to Rust
 ```
-
-Rust: 12 846 lines (excluding the 1 259 generated `frb_generated.rs`). Hand-written
-Dart: 3 438 lines across the two apps and `packages/bmp_bridge` (3 733 more lines
-are generated bindings). Kotlin: 458 lines.
 
 `bmp-networking/src/discovery.rs` is a hand-rolled mDNS responder/browser (raw
 multicast socket on 224.0.0.251:5353, own label compression and record encoding)
@@ -101,7 +119,7 @@ hand-rolled mDNS, `clap` 4.
 
 ```sh
 cargo build --workspace
-cargo test  --workspace          # 183 unit + integration tests
+cargo test  --workspace          # 221 unit + integration tests
 cargo build --release -p bmp-cli
 ```
 
@@ -118,7 +136,7 @@ flutter_rust_bridge_codegen generate
 The generated Dart and Rust are committed, so a normal build never needs the
 codegen binary. `rust/bmp-bridge/src/frb_generated.rs` and
 `packages/bmp_bridge/lib/src/rust/frb_generated.dart` carry the same content hash
-(1578518116); if they ever disagree, the bridge refuses to load, which is the
+(-676164415); if they ever disagree, the bridge refuses to load, which is the
 point of the check.
 
 ### Windows desktop app
@@ -143,12 +161,12 @@ extracting it into a throwaway CMake project on Linux: configure resolved the pa
 and `cmake --build . --target bmp_bridge` ran cargo and produced
 `libbmp_bridge.{so,a,rlib}`.
 
-### Android sender app
+### Android app
 
 ```sh
 cd apps/mobile
 flutter pub get
-flutter build apk --release
+flutter build apk --release --target-platform android-arm64
 ```
 
 `minSdk = 29` (Android 10) — `AudioPlaybackCapture` was added in API 29. On
@@ -218,10 +236,12 @@ skips consent for load testing only.
   exclusive mode, and never mixes anything that belongs to the OS. Acceptance
   criterion 5 is satisfied by construction, and criterion 1 is ordinary A2DP
   playback that Windows already does.
-- **Per-source ring + adaptive jitter target**, not a fixed delay. The engine
-  measures fill, moves the target by ±1 ms per block, and on a real gap rides out
-  up to one full block. `jitter.rs` is unit-tested against synthetic loss,
-  reordering and burst gaps, because a lost UDP datagram must never become a click.
+- **One buffer per source, and it is the jitter buffer.** There used to be a second ring
+  behind it, which drained the first one as fast as it filled and left no protection
+  at all. The player reads the jitter buffer directly, aims for a target derived from
+  the measured arrival jitter, and corrects depth by resampling before it ever cuts.
+- **Opus LowDelay has no in-band FEC.** Redundancy is ours: each datagram repeats the two
+  previous frames (about 336 kbit/s on the wire for 160 kbit/s of audio).
 - **Gains are applied per block in `mixer.rs`** with ramped coefficient updates, so
   the UI can drag a slider while the render callback holds no locks. Mute is a
   per-source flag that still lets stats and the metering path work.
@@ -256,12 +276,19 @@ skips consent for load testing only.
 
 ## Known limitations
 
-- `Sender::connect` takes a numeric `host:port`; mDNS results are resolved to an
-  IPv4 address before they reach it. Bare hostnames are not resolved.
-- The desktop app is the only consumer of `list_devices`; the engine cannot rename
-  or reconfigure the Bluetooth endpoint itself — Windows owns that.
+- Both devices must run protocol 2. An older app is recognised and told to update.
+- The PC sender captures everything the PC plays; it cannot pick one application.
+- Android apps can opt out of being captured (some streaming services do). They send
+  silence, and BMP cannot change that.
+- A phone plays through whatever output Android has selected; BMP offers no picker there.
 - No AAC/LC3/aptX: BMP carries Opus/PCM and lets Windows carry the Bluetooth
   codec, exactly as the spec's §4 non-goal list requires.
 - Nothing here has produced an audible sound: this container has no `/dev/snd`, no
   WASAPI, and no Bluetooth radio. The evidence is the rendered WAVs and the
   measurements described in [`docs/TESTING.md`](docs/TESTING.md).
+
+## Credits
+
+The look and the effects are ported from [Sakuga VFX](https://sakuga-vfx.vercel.app/gallery/)
+by Justin Finkelman (MIT, notice in `packages/bmp_ui/THIRD_PARTY.txt`, also shown in the
+app's licences). Ideas, but no code, came from Jellyfin, jellyfin-android and Fishbowl.

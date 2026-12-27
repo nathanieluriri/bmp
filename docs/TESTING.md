@@ -15,23 +15,29 @@ Two audiences:
 ### 1. Rust
 
 ```sh
-cargo test --workspace                 # 183 tests
+cargo test --workspace                 # 221 tests
 cargo build --release -p bmp-cli       # must be warning-free
 ```
 
-Result on the delivered tree:
+Result on the current tree:
 
 ```
-bmp-audio-engine     65 passed  (unit)  + 15 passed (integration)
-bmp-common           26 passed  (unit)  + 28 passed (integration)
-bmp-networking       34 passed  (unit)  + 15 passed (integration)
-bmp-bridge, bmp-cli   no test targets (the bridge is exercised through Dart)
-                     183 passed; 0 failed; 0 warnings
+bmp-audio-engine     72 passed (unit) + 25 passed (integration)
+bmp-common           26 passed (unit) + 33 passed (integration)
+bmp-networking       36 passed (unit) + 17 (stream) + 10 (uplink)
+bmp-bridge            1 passed (hub and source through the app-facing API)
+bmp-cli               1 passed (hub_stops)
+                     221 passed; 0 failed
 ```
+
+`bmp-networking/tests/uplink.rs` is where the rebuilt link is proven: through a relay
+that drops datagrams it covers lost handshake messages, single and double loss repaired
+from redundancy, a longer burst concealed, pause, silence, hold plus media key, a hub
+restart, a kick, and a hub that is not the one it claims to be.
 
 Coverage worth reading before you trust any of this — real test names:
 
-- `bmp-common` (54) — crypto, protocol and identity:
+- `bmp-common`: crypto, protocol and identity:
   `both_peers_derive_the_same_session` (both message-crossing orders),
   `man_in_the_middle_changes_the_sas`,
   `sas_is_six_digits_and_peers_show_the_same_number`,
@@ -45,7 +51,7 @@ Coverage worth reading before you trust any of this — real test names:
   `identity_persists_and_reloads_with_the_same_public_key`,
   `header_roundtrips` / `detects_single_bit_header_corruption`,
   `apply_gain_sanitises_nan_and_scales`.
-- `bmp-audio-engine` (80) — graph, mixer, jitter, sinks:
+- `bmp-audio-engine`: graph, mixer, jitter, sinks:
   `each_source_has_its_own_volume_and_mute`,
   `mute_keeps_the_endpoint_alive_so_windows_audio_still_plays` (acceptance
   criterion 5 as a unit test), `master_gain_applies_after_mixing`,
@@ -65,7 +71,7 @@ Coverage worth reading before you trust any of this — real test names:
   `enumeration_never_panics_without_hardware`,
   `device_sink_fails_gracefully_without_a_backend`,
   `audio_fed_into_the_engine_reaches_the_sink_unchanged`.
-- `bmp-networking` (49) — pairing, consent, transport, discovery, codecs:
+- `bmp-networking`: pairing, consent, transport, discovery, codecs:
   `a_phone_pairs_and_goes_live_without_any_ui_input`,
   `a_required_approval_blocks_the_stream_until_somebody_presses_allow`,
   `denying_a_pairing_ends_it_and_leaves_the_hub_clean`,
@@ -93,33 +99,25 @@ export PATH="$PATH:/opt/flutter/bin"                       # wherever Flutter li
 
 # `flutter test` needs the project's own directory as cwd (it refuses to run from a
 # workspace root: "No pubspec.yaml file found"). `flutter analyze` does take paths.
-(cd packages/bmp_bridge && flutter test)   #   36 passed
-(cd apps/desktop        && flutter test)   #   16 passed
-(cd apps/mobile         && flutter test)   #   23 passed
-flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge   # No issues found!
+(cd packages/bmp_bridge && flutter test)   #   49 passed
+(cd packages/bmp_ui     && flutter test)   #   45 passed
+(cd apps/desktop        && flutter test)   #    1 passed
+(cd apps/mobile         && flutter test)   #    5 passed
+flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge packages/bmp_ui   # No issues found!
 ```
 
-Result on the delivered tree: **75 passed, 0 failed**, and analyze clean.
+100 Dart tests, all runnable with **no native library present**: they inject the fake
+bridge from `packages/bmp_bridge/lib/testing.dart`.
 
-75 Dart tests, all runnable with **no native library present** — every one of them
-injects the fake bridge from `packages/bmp_bridge/lib/testing.dart`.
+- `packages/bmp_bridge` (49): controllers, formatting, status words, and which network
+  address is shown to people.
+- `packages/bmp_ui` (45): both screens and the shell around them, including that a device
+  is never both sides at once and that the capture ends whenever the sending ends.
+- `apps/mobile` (5): the platform channel contract with Kotlin.
+- `apps/desktop` (1): the Windows shell mounts.
 
-- `packages/bmp_bridge` (36) — DTO parsing from the generated shapes, `BigInt` ↔
-  `u64` handling, `Uint32List` sample-rate lists, counter access
-  (`CounterAccess`, `EngineCounterAccess`), gain/mute state derivation, formatting
-  helpers, error mapping from the bridge's string errors.
-- `apps/desktop` (16) — hub start/stop button state, startup-error banner, device
-  dropdown + refresh (device list is a *separate* scan from the hub state, so
-  `mountHub` must call both `startPolling()` and `refreshDevices()`), pending
-  allow/deny rows keyed by device id, per-peer card with gain slider and mute, kick
-  / forget menu, stats card contents (packets, KB, underruns, peak), the
-  "no devices yet" empty state, and the recording notice.
-- `apps/mobile` (23) — `decodePcm16` and `peakOf`, capture lifecycle
-  (`startCapture` → `grant` → blocks flowing → `stopCapture`), the method-call
-  contract on `bmp.local.bmp/{capture,audio,net}`, hub list parsing and
-  `splitHub` address handling, connect → "waiting for approval" → SAS display →
-  "live", rejection and lost-connection states, disconnect ordering, the buffer
-  warning, and the stats panel.
+The tests for `decodePcm16`, `peakOf` and `pushPcm` went away with that code: PCM no
+longer passes through Dart.
 
 Two gotchas worth knowing before adding widget tests here: never call
 `pumpAndSettle` (the poll timers make it hang — use 4–6 `pump(10 ms)` steps), and a
@@ -301,6 +299,16 @@ phone, both on the same Wi-Fi.
 | 7 | Reliable disconnect / reconnect | **hub half PASS**, phone half **NOT TESTED** | Approve once → restart the hub → the trusted device goes live with **no prompt**: `state: live`, 604 pkts, 600/1199 non-silent windows, 0 gaps, 440.04 Hz, peak 0.4176. An untrusted device with no approval is still refused: `FAIL: the recording is silent`, peak 0.000. Wi-Fi off/on needs the phone. |
 | 8 | Stable audio on local Wi-Fi | **NOT TESTED** | 30 minutes of streaming needs the phone. Sender measured 228.8 µs/block, 137 kbit/s, 188-byte datagrams, 900 blocks in 9.01 s, 0 gaps. |
 
+
+Added by the rebuild in §D. None of these has run on hardware:
+
+| Behaviour | Result | How to close it |
+|---|---|---|
+| Android stops reporting a screen recording after Stop | **NOT TESTED** | Runbook step 5 in `AGENTS.md`: the status bar icon must vanish for each way of stopping. |
+| Pause is silent at once, from either end | **NOT TESTED** (audibility) | The hub's playout reaching silence is unit-tested; the ear and the media keys are not. |
+| The phone as a hub, screen off, app swiped away | **NOT TESTED** | Runbook step 7. |
+| The PC as a source (WASAPI loopback) | **NOT TESTED** | Cross-compiled only. Runbook step 7. |
+| Fewer dropouts on real Wi-Fi | **NOT TESTED** | Compare `repaired`, `lost` and `dropouts` under "Under the hood" after 30 minutes. |
 
 ### Things to look for that the container cannot show you
 
@@ -505,3 +513,40 @@ the right samples come out the right side. That is strong evidence for criteria 
 | `bmp-cli selftest --ms 800` (CI-built MSVC exe, this machine) | ALL CHECKS PASSED | **ALL CHECKS PASSED**, exit 0 |
 | `windows.yml` (cli + desktop, MSVC) | builds | **success** at `e90d325`: `bmp-cli.exe` and `bmp_desktop.exe` + `bmp_bridge.dll` |
 | `android.yml` (arm64 APK) | APK carries `libbmp_bridge.so` | **success** at `e90d325` after the explicit cargo step and the `LIBOPUS_LIB_DIR` prefix fix |
+
+---
+
+## D. Findings from the rebuild (December 2026)
+
+What was wrong, found by reading and by failing tests, and what replaced it.
+
+1. **The phone still said it was recording after capture stopped.** `ACTION_STOP` only
+   stopped the reading thread. The `MediaProjection` stayed open and the service stayed
+   in the foreground. The service's lifetime is now the session's lifetime (invariant 10
+   in `AGENTS.md`), and it also ends by itself 5 s after there is nothing left to send to.
+2. **The jitter buffer protected nothing.** The engine moved its contents into a second
+   ring as fast as they arrived, so depth sat near zero and any late packet was heard.
+   There is one buffer now, with an adaptive target and drift correction.
+3. **The error correction did not exist.** Opus has no in-band FEC in LowDelay mode, so the
+   setting was accepted and ignored. Datagrams now carry the two previous frames.
+4. **A click at every block on outputs not running at 48 kHz.** The resampler skipped one
+   input frame per call. `a_stream_is_seamless_across_blocks` fails before the fix.
+5. **Audio went through the UI.** Capture thread, Android main thread, platform channel,
+   Dart, Rust: any slow frame delayed sound. Kotlin now calls Rust directly.
+6. **Pausing played out the queue**, and the silence after it looked like a fault. Pause
+   is now a message, sent as soon as Android reports that the player stopped.
+7. **One lost handshake packet failed the pairing**, and a hub that restarted left the
+   phone "streaming" to nobody. Messages are retried, and the uplink reconnects.
+8. **AES-GCM nonces repeated** between the two directions and between message kinds under
+   the same key. That breaks the cipher's guarantees. The nonce now includes both.
+9. **The phone trusted any hub at an address.** Hubs are pinned by key, as phones already
+   were on the hub.
+10. **Discovery depended on multicast alone**, which many routers drop. A broadcast probe
+    runs beside it.
+
+Measured in the container with the release build (`hub --record` and `source`, two
+processes, 6 s of 440 Hz): 5.93 s active, 0 silent 10 ms windows inside, largest
+sample-to-sample step 0.0242 where an unbroken sine at that level has 0.0236.
+
+The Android hub path (`HostSink`, JNI, `AudioTrack`) is compiled and its exports are
+checked; only the Rust half has been executed.
