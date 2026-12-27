@@ -53,6 +53,9 @@
             android:name=".CaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection"/>
+        <receiver
+            android:name=".AskReceiver"
+            android:exported="false"/>
         <service
             android:name=".HubService"
             android:exported="false"

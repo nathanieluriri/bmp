@@ -40,6 +40,10 @@ class AndroidPlatform extends BmpPlatform {
   /// The service ends itself when the user stops it from the notification, the
   /// system sheet or the lock screen, and says why when it was not the user.
   Future<void> _onCall(MethodCall call) async {
+    if (call.method == 'answer') {
+      final args = call.arguments as Map;
+      onAnswer?.call(args['id'] as String, args['allow'] == true);
+    }
     if (call.method == 'capture') {
       final error = (call.arguments as Map)['error'] as String?;
       if (error != null) {
@@ -109,5 +113,6 @@ class AndroidPlatform extends BmpPlatform {
         'held': news.held,
         'asking': news.asking,
         'code': news.code,
+        'id': news.askingId,
       });
 }

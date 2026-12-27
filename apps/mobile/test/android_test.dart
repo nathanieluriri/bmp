@@ -51,12 +51,13 @@ void main() {
     await a.splashDone();
     await a.stopCapture();
     await a.sendingTo('Office PC');
-    await a.hubChanged(const HubNews(playing: ['Pixel 8'], asking: 'Galaxy A54', code: '112233'));
+    await a.hubChanged(const HubNews(
+        playing: ['Pixel 8'], asking: 'Galaxy A54', code: '112233', askingId: 'ab12'));
     expect(calls, [
       'startCapture', 'capturePaused:true', 'quiet:false', 'multicast:true',
       'startHub:192.168.1.30', 'stopHub', 'splash', 'stopCapture',
       'sendingTo:Office PC',
-      'hubNews:{playing: [Pixel 8], held: false, asking: Galaxy A54, code: 112233}',
+      'hubNews:{playing: [Pixel 8], held: false, asking: Galaxy A54, code: 112233, id: ab12}',
     ]);
   });
 
@@ -85,6 +86,19 @@ void main() {
     await tell(null);
     expect(a.captureError, isNotNull);
     expect(told, 1);
+  });
+
+  test('Allow on the notification reaches the app', () async {
+    final a = AndroidPlatform(channel: _channel);
+    final answers = <String>[];
+    a.onAnswer = (id, allow) => answers.add('$id:$allow');
+    await messenger.handlePlatformMessage(
+      _channel.name,
+      const StandardMethodCodec()
+          .encodeMethodCall(const MethodCall('answer', {'id': 'ab12', 'allow': true})),
+      (_) {},
+    );
+    expect(answers, ['ab12:true']);
   });
 
   test('without Kotlin nothing throws', () async {

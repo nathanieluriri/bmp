@@ -112,6 +112,11 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       loopback: !app.platform.isPhone,
     )..addListener(_onSource);
     _hub.addListener(_onHub);
+    app.platform.onAnswer = (id, allow) {
+      if (_hub.pending.any((p) => p.deviceId == id)) {
+        allow ? _hub.approve(id) : _hub.deny(id);
+      }
+    };
     _hub.startPolling();
     _source.startPolling();
     if (!app.platform.isPhone && app.startupError == null) {
@@ -131,6 +136,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    app.platform.onAnswer = null;
     WidgetsBinding.instance.removeObserver(this);
     _hub.dispose();
     _source.dispose();
@@ -171,7 +177,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
     final to = _source.live && s != null ? (s.hubName.isEmpty ? s.hub : s.hubName) : '';
     if (to != _sendingTo) {
       _sendingTo = to;
-      if (to.isNotEmpty) unawaited(app.platform.sendingTo(to));
+      unawaited(app.platform.sendingTo(to));
     }
     _follow();
   }
@@ -188,6 +194,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
             held: joined.isNotEmpty && joined.every((p) => p.held),
             asking: asking?.name ?? '',
             code: asking?.sas ?? '',
+            askingId: asking?.deviceId ?? '',
           )
         : const HubNews();
     if (news != _news) {
