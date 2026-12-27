@@ -12,7 +12,7 @@
 //! across three contexts:
 //!
 //! ```text
-//! network thread ──push──▶ per-source ring ──┐
+//! network thread ──push──▶ reorder buffer ───┐
 //!                                            ├─▶ pump thread (5 ms cadence)
 //!                              gain/mute ────┘        │ mixes, resamples,
 //!                                                     ▼ limits
@@ -23,6 +23,8 @@
 //!
 //! The callback only drains a single lock-free ring. If that ring is empty the
 //! callback emits silence and counts an underrun rather than waiting on a mutex.
+//! The pump keeps only a short lead in it, because everything queued there is
+//! delay a pause or a volume change has to wait out.
 //! On Windows this ring is filled by the pump thread and drained by WASAPI.
 
 pub mod devices;
@@ -34,6 +36,7 @@ pub mod resample;
 pub mod sink;
 pub mod source;
 pub mod stats;
+pub mod thread;
 pub mod wav;
 
 pub use devices::{default_device, list_devices, select_device, DeviceInfo, OutputStatus};
@@ -43,10 +46,10 @@ pub use jitter::{JitterBuffer, JitterReport, Pulled, Push};
 pub use mixer::{mix_into, MixStrategy, Mixer};
 pub use resample::Resampler;
 pub use sink::{
-    device_sink, has_audio_backend, AudioSink, FileSink, NullSink, RenderStream, SinkCounters,
+    device_sink, has_audio_backend, AudioSink, FileSink, HostPull, HostSink, NullSink, RenderStream, SinkCounters,
     SinkStats,
 };
-pub use source::{Player, SourceEndpoint, SourceHandle, SourceStats};
+pub use source::{Player, SourceEndpoint, SourceHandle, SourceStats, MAX_GAIN};
 pub use stats::{EngineStats, LatencyStats, SourceSnapshot};
 pub use wav::{read_wav, write_wav, WavData};
 

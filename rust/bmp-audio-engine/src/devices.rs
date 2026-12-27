@@ -111,10 +111,49 @@ pub fn select_device(name: Option<&str>) -> Option<DeviceInfo> {
     devices.into_iter().find(|d| d.is_default).or_else(default_device)
 }
 
+/// Follows the system default output from its own thread, because asking the OS
+/// can take milliseconds the network and mix threads do not have.
+pub struct DefaultWatch {
+    current: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    alive: std::sync::Arc<()>,
+}
+
+impl DefaultWatch {
+    pub fn spawn() -> Self {
+        let current = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let alive = std::sync::Arc::new(());
+        #[cfg(feature = "device")]
+        {
+            let (slot, alive) = (current.clone(), std::sync::Arc::downgrade(&alive));
+            let _ = std::thread::Builder::new()
+                .name("bmp-device-watch".into())
+                .spawn(move || {
+                    while alive.strong_count() > 0 {
+                        let name = devices_backend::default_name();
+                        if let Ok(mut s) = slot.lock() {
+                            *s = name;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                });
+        }
+        Self { current, alive }
+    }
+
+    pub fn current(&self) -> Option<String> {
+        debug_assert!(std::sync::Arc::strong_count(&self.alive) == 1);
+        self.current.lock().ok().and_then(|c| c.clone())
+    }
+}
+
 #[cfg(feature = "device")]
 mod devices_backend {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait};
+
+    pub fn default_name() -> Option<String> {
+        cpal::default_host().default_output_device()?.name().ok()
+    }
 
     fn describe(device: &cpal::Device, is_default: bool) -> DeviceInfo {
         let name = device.name().unwrap_or_else(|_| "unknown device".into());

@@ -29,7 +29,7 @@ use bmp_common::{
 use ringbuf::traits::{Consumer as _, Observer as _, Producer as _, Split as _};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -44,8 +44,12 @@ pub struct EngineConfig {
     /// Post-mix trim, independent of per-source volume.
     pub master_gain: f32,
     pub mix: MixStrategy,
-    /// Depth of the decoupled output ring, in milliseconds of device audio.
+    /// Capacity of the decoupled output ring, in milliseconds of device audio.
     pub ring_ms: u32,
+    /// How much of that ring is kept full. This is pure added latency (a pause or
+    /// a volume change is heard this much later), so it is small and only grows
+    /// when the device proves it needs more.
+    pub lead_ms: u32,
     /// Pump thread period.
     pub tick_ms: u64,
     /// Run the pump thread. `false` mixes inline instead.
@@ -63,6 +67,7 @@ impl Default for EngineConfig {
             master_gain: 1.0,
             mix: MixStrategy::SoftClip,
             ring_ms: 250,
+            lead_ms: 30,
             tick_ms: 5,
             spawn_pump: true,
             low_latency: false,
@@ -98,8 +103,6 @@ impl EngineConfig {
 /// One source's read side plus its reusable scratch buffer.
 struct Entry {
     player: Player,
-    /// Write side, so the render thread can top up the ring when it runs dry.
-    endpoint: Arc<SourceEndpoint>,
     buf: Vec<f32>,
     /// Per-channel frames of real audio in `buf` for the last block.
     real: usize,
@@ -187,27 +190,11 @@ impl Chain {
                 // Own the Arc so the handle stays readable while the player is
                 // mutably borrowed for draining.
                 let h = e.player.handle().clone();
-                if !h.streaming() {
-                    // Paused: consume but do not play, so resuming does not fire
-                    // back a burst of audio recorded while the user was paused.
-                    e.player.drain_into(&mut e.buf[..total], 0.0, true);
-                    e.real = 0;
-                    continue;
-                }
-                // The network side tops up the ring as it feeds; if the ring is
-                // still short, pull the reorder buffer here so a burst of packets
-                // that arrived and stopped is played out rather than stranded.
-                if e.player.buffered_frames() < self.block {
-                    e.endpoint.pump();
-                }
                 let got = e.player.drain_into(&mut e.buf[..total], h.gain(), h.muted());
                 if got < total {
                     e.buf[got..total].fill(0.0);
                 }
                 e.real = got / ch;
-                if got == 0 {
-                    h.record_underrun();
-                }
                 // A muted stream still consumes its ring, but it must not count as
                 // audio: otherwise the dropout meter and the "is anything playing"
                 // flag both lie when the user mutes every source.
@@ -303,11 +290,38 @@ impl RenderStream for InlineStream {
 struct RingStream {
     cons: HeapCons<f32>,
     channels: usize,
+    lead: Arc<Lead>,
+    primed: bool,
+}
+
+/// How far the pump runs ahead of the device, in frames. Shared with the
+/// callback, which is the only place that knows the real period.
+#[derive(Debug, Default)]
+struct Lead {
+    frames: AtomicUsize,
+    step: usize,
+    max: usize,
+}
+
+impl Lead {
+    fn raise_to(&self, frames: usize) {
+        self.frames.fetch_max(frames.min(self.max), Ordering::Relaxed);
+    }
 }
 
 impl RenderStream for RingStream {
     fn fill(&mut self, out: &mut [f32]) -> usize {
-        self.cons.pop_slice(out) / self.channels
+        let want = out.len() / self.channels;
+        self.lead.raise_to(want * 2 + self.lead.step);
+        let got = self.cons.pop_slice(out) / self.channels;
+        if got > 0 {
+            if got < want && self.primed {
+                let now = self.lead.frames.load(Ordering::Relaxed);
+                self.lead.raise_to(now + self.lead.step);
+            }
+            self.primed = true;
+        }
+        got
     }
 
     fn channels(&self) -> usize {
@@ -354,6 +368,17 @@ pub struct DeviceStatus {
     pub decoupled: bool,
 }
 
+fn open_sink(cfg: &EngineConfig) -> Box<dyn AudioSink> {
+    let target: Option<DeviceInfo> = cfg
+        .device
+        .as_deref()
+        .and_then(|n| crate::devices::select_device(Some(n)));
+    crate::sink::device_sink(target.as_ref(), cfg.low_latency).unwrap_or_else(|e| {
+        log::info!("bmp: no output device ({e}); rendering to a null sink");
+        Box::new(crate::sink::NullSink::new())
+    })
+}
+
 /// The hub's audio engine.
 pub struct AudioEngine {
     cfg: EngineConfig,
@@ -369,6 +394,8 @@ pub struct AudioEngine {
     stop: Arc<AtomicBool>,
     playing: AtomicBool,
     canonical: PcmFormat,
+    lead: Option<Arc<Lead>>,
+    watch: Option<crate::devices::DefaultWatch>,
 }
 
 impl AudioEngine {
@@ -402,6 +429,8 @@ impl AudioEngine {
             stop: Arc::new(AtomicBool::new(false)),
             playing: AtomicBool::new(false),
             canonical: PcmFormat::standard(),
+            lead: None,
+            watch: None,
         })
     }
 
@@ -409,21 +438,35 @@ impl AudioEngine {
     /// [`crate::sink::NullSink`] when the machine has no audio backend at all
     /// (CI, containers, a PC with no sound card).
     pub fn start(cfg: EngineConfig) -> BmpResult<Self> {
-        let target: Option<DeviceInfo> = cfg
-            .device
-            .as_deref()
-            .and_then(|n| crate::devices::select_device(Some(n)));
-        let sink = crate::sink::device_sink(target.as_ref(), cfg.low_latency).map_err(|e| {
-            log::info!("bmp: no output device ({e}); rendering to a null sink");
-            e
-        });
-        let engine = match sink {
-            Ok(s) => Self::new(cfg, s),
-            Err(_) => Self::new(cfg, Box::new(crate::sink::NullSink::new())),
-        }?;
-        let mut engine = engine;
+        let mut engine = Self::new(cfg.clone(), open_sink(&cfg))?;
         engine.play()?;
+        engine.watch = Some(crate::devices::DefaultWatch::spawn());
         Ok(engine)
+    }
+
+    /// The output went away (headphones unplugged, Bluetooth dropped) or the
+    /// user picked another default device in the OS.
+    pub fn output_changed(&self) -> bool {
+        let Some(watch) = &self.watch else { return false };
+        if !self.is_playing() {
+            return false;
+        }
+        let Some(default) = watch.current() else {
+            return false;
+        };
+        let here = self.sink.device_name();
+        let running = self.sink.counters().running();
+        match &self.cfg.device {
+            None => !running || default != here,
+            Some(_) => !running,
+        }
+    }
+
+    /// Reopen the output on the current device. Sources keep playing.
+    pub fn reopen_output(&mut self) -> BmpResult<()> {
+        self.stop()?;
+        self.sink = open_sink(&self.cfg);
+        self.play()
     }
 
     /// Convenience: `engine -> WAV file`, deterministic, no threads.
@@ -475,23 +518,31 @@ impl AudioEngine {
         let stream: Box<dyn RenderStream> = if decoupled {
             let (mut prod, cons): (HeapProd<f32>, HeapCons<f32>) =
                 HeapRb::<f32>::new(ring_frames * ch).split();
+            let ms = |v: u32| (device_rate as usize * v as usize) / 1000;
+            let lead = Arc::new(Lead {
+                frames: AtomicUsize::new(ms(if self.cfg.low_latency {
+                    self.cfg.lead_ms / 2
+                } else {
+                    self.cfg.lead_ms
+                })),
+                step: ms(5),
+                max: ring_frames / 2,
+            });
+            self.lead = Some(lead.clone());
             let stop = self.stop.clone();
-            let chunk = chain.block * ch;
+            let chunk = chain.block / 2 * ch;
+            let lead_pump = lead.clone();
             let handle = std::thread::Builder::new()
                 .name("bmp-pump".into())
                 .spawn(move || {
-                    // Two blocks per tick so a late wake-up cannot starve the ring.
-                    let mut buf = vec![0.0f32; chunk * 2];
+                    crate::thread::raise_priority();
+                    let mut buf = vec![0.0f32; chunk];
                     while !stop.load(Ordering::Relaxed) {
-                        let want = buf.len().min(prod.vacant_len());
-                        if want == 0 {
-                            // The device is consuming slower than we produce:
-                            // wait rather than push silence ahead of the timeline.
-                            std::thread::sleep(std::time::Duration::from_millis(1));
-                            continue;
+                        let lead = lead_pump.frames.load(Ordering::Relaxed) * ch;
+                        while prod.occupied_len() < lead && prod.vacant_len() >= chunk {
+                            chain.fill(&mut buf);
+                            prod.push_slice(&buf);
                         }
-                        chain.fill(&mut buf[..want]);
-                        prod.push_slice(&buf[..want]);
                         std::thread::sleep(std::time::Duration::from_millis(chain.tick_ms()));
                     }
                 })
@@ -500,6 +551,8 @@ impl AudioEngine {
             Box::new(RingStream {
                 cons,
                 channels: ch,
+                lead,
+                primed: false,
             })
         } else {
             Box::new(InlineStream { chain })
@@ -588,7 +641,6 @@ impl AudioEngine {
         if let Ok(mut g) = self.graph.lock() {
             g.entries.push(Entry {
                 player,
-                endpoint: endpoint.clone(),
                 buf: Vec::new(),
                 real: 0,
             });
@@ -660,6 +712,18 @@ impl AudioEngine {
         match self.handle(id) {
             Some(h) => {
                 h.set_gain(gain);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Pause one stream here, whatever its sender does. Takes effect within the
+    /// output lead, and nothing sent meanwhile is played back later.
+    pub fn set_source_held(&self, id: u32, held: bool) -> bool {
+        match self.handle(id) {
+            Some(h) => {
+                h.set_held(held);
                 true
             }
             None => false,
@@ -796,6 +860,14 @@ impl AudioEngine {
             mean_latency_ms: mean as f32,
             max_latency_ms: max,
             decoupled: self.sink.paces_realtime() && self.cfg.spawn_pump,
+            output_ms: self
+                .lead
+                .as_ref()
+                .filter(|_| sink.sample_rate > 0)
+                .map(|l| {
+                    l.frames.load(Ordering::Relaxed) as f32 * 1000.0 / sink.sample_rate as f32
+                })
+                .unwrap_or(0.0),
             sources,
         }
     }

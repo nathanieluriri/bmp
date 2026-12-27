@@ -453,3 +453,186 @@ fn a_smaller_target_buffer_starts_playback_with_less_prefill() {
         "an 80 ms buffer should still be prefilling at 50 ms"
     );
 }
+
+struct Clip {
+    engine: AudioEngine,
+    src: std::sync::Arc<bmp_audio_engine::SourceEndpoint>,
+    seq: u64,
+}
+
+impl Clip {
+    fn new(target_ms: u32) -> Self {
+        let mut engine = AudioEngine::new(
+            EngineConfig::offline().with_buffer_ms(target_ms),
+            Box::new(FileSink::memory(canonical())),
+        )
+        .unwrap();
+        engine.play().unwrap();
+        let src = engine.add_source("Pixel 8", "Android", canonical(), None).unwrap();
+        Self { engine, src, seq: 0 }
+    }
+
+    fn feed(&mut self, fill: f32, packets: usize) {
+        for _ in 0..packets {
+            self.src.feed(self.seq, 0, &block(fill));
+            self.seq += 1;
+        }
+    }
+
+    fn render(&mut self, ms: u64) -> Vec<f32> {
+        let base = self.engine.samples().len();
+        self.engine.render_ms(ms).unwrap();
+        self.engine.samples()[base..].to_vec()
+    }
+}
+
+/// The sink keeps everything it renders, so long runs avoid copying it.
+fn advance(c: &mut Clip, ms: u64) {
+    c.engine.render_ms(ms).unwrap();
+}
+
+fn largest_step(samples: &[f32]) -> f32 {
+    samples
+        .windows(3)
+        .step_by(2)
+        .map(|w| (w[2] - w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn a_hold_is_silent_within_one_block_and_keeps_nothing() {
+    let mut c = Clip::new(80);
+    c.feed(0.5, 30);
+    assert!(c.render(50).iter().any(|&s| s > 0.4));
+    c.engine.set_source_held(c.src.handle.id, true);
+    let quiet = c.render(50);
+    assert!(quiet[480 * 2..].iter().all(|&s| s == 0.0), "still audible after 10 ms");
+    assert!(largest_step(&quiet) < 0.05, "a pause must not click");
+    c.feed(0.7, 50);
+    assert_eq!(c.src.handle.depth_ms(), 0, "audio sent while held is not kept");
+    c.engine.set_source_held(c.src.handle.id, false);
+    c.feed(0.3, 12);
+    let back = c.render(100);
+    assert!(back.iter().any(|&s| (s - 0.3).abs() < 1e-6));
+    assert!(back.iter().all(|&s| s < 0.31), "played audio from before the resume");
+}
+
+#[test]
+fn an_underrun_fades_and_rebuilds_the_depth_before_resuming() {
+    let mut c = Clip::new(80);
+    c.feed(0.5, 8);
+    let dry = c.render(120);
+    assert!(largest_step(&dry[480..]) < 0.05, "a dropout must not click");
+    c.feed(0.5, 3);
+    assert!(c.render(20).iter().all(|&s| s == 0.0), "resumed on three packets");
+    c.feed(0.5, 6);
+    let back = c.render(30);
+    assert!(back.iter().any(|&s| (s - 0.5).abs() < 1e-6));
+    assert!(largest_step(&back) < 0.05, "resuming must not click");
+    assert_eq!(c.src.handle.snapshot().underruns, 1);
+}
+
+#[test]
+fn a_reordered_packet_is_played_not_concealed() {
+    let mut c = Clip::new(80);
+    for seq in [0u64, 1, 2, 3, 5, 6, 7, 8, 9] {
+        c.src.feed(seq, 0, &block(0.5));
+    }
+    c.render(20);
+    c.src.feed(4, 0, &block(0.5));
+    let out = c.render(60);
+    assert!(out.iter().all(|&s| (s - 0.5).abs() < 1e-6));
+    assert_eq!(c.src.handle.snapshot().lost_packets, 0);
+}
+
+#[test]
+fn a_volume_change_glides() {
+    let mut c = Clip::new(40);
+    c.feed(0.5, 30);
+    c.render(100);
+    c.engine.set_source_gain(c.src.handle.id, 0.1);
+    let out = c.render(50);
+    assert!(largest_step(&out) < 0.01, "step {}", largest_step(&out));
+    assert!((out.last().unwrap() - 0.05).abs() < 1e-6);
+}
+
+/// A sender whose clock runs `ppm` fast (or slow), for `secs` of audio.
+fn drifting(ppm: i64, secs: u64) -> (u64, u64, u64) {
+    let mut c = Clip::new(80);
+    c.feed(0.5, 8);
+    let period = 10_000_000i64 - 10 * ppm;
+    let (mut t, mut next) = (0i64, 0i64);
+    let mut worst = 0;
+    for block_no in 0..secs * 100 {
+        t += 10_000_000;
+        while next < t {
+            c.feed(0.5, 1);
+            next += period;
+        }
+        advance(&mut c, 10);
+        if block_no > 500 {
+            worst = worst.max(c.src.handle.depth_ms());
+        }
+    }
+    let s = c.src.handle.snapshot();
+    (s.underruns, worst, s.depth_ms)
+}
+
+#[test]
+fn clock_drift_neither_starves_nor_grows_the_buffer() {
+    for ppm in [-500, 500] {
+        let (underruns, worst, _) = drifting(ppm, 120);
+        assert_eq!(underruns, 0, "{ppm} ppm starved the buffer");
+        assert!(worst <= 110, "{ppm} ppm grew the delay to {worst} ms");
+    }
+}
+
+#[test]
+fn a_backlog_after_a_stall_is_worked_off() {
+    let mut c = Clip::new(40);
+    c.feed(0.5, 4);
+    for _ in 0..150 {
+        c.feed(0.5, 1);
+        advance(&mut c, 10);
+    }
+    c.feed(0.5, 30);
+    for _ in 0..400 {
+        c.feed(0.5, 1);
+        advance(&mut c, 10);
+    }
+    let s = c.src.handle.snapshot();
+    assert!(s.depth_ms < 130, "still {} ms behind", s.depth_ms);
+    assert_eq!(s.underruns, 0);
+}
+
+#[test]
+fn the_output_queue_ahead_of_the_device_stays_short() {
+    let mut engine = AudioEngine::new(
+        EngineConfig::default(),
+        Box::new(NullSink::with_format(canonical())),
+    )
+    .unwrap();
+    engine.play().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let queued = engine.stats().output_ms;
+    engine.stop().unwrap();
+    assert!((20.0..=125.0).contains(&queued), "{queued} ms queued");
+}
+
+#[test]
+fn a_host_clocked_sink_plays_what_it_is_fed() {
+    let (sink, pull) = bmp_audio_engine::HostSink::new(canonical());
+    let mut buf = vec![1.0f32; 960];
+    assert!(!pull.render(&mut buf), "nothing to play before start");
+    assert!(buf.iter().all(|&s| s == 0.0));
+    let mut engine = AudioEngine::new(EngineConfig::default().with_buffer_ms(10), Box::new(sink)).unwrap();
+    engine.play().unwrap();
+    let src = engine.add_source("PC", "Windows", canonical(), None).unwrap();
+    for i in 0..4 {
+        src.feed(i, 0, &block(0.25));
+    }
+    assert!(pull.render(&mut buf));
+    assert!(buf.iter().all(|&s| (s - 0.25).abs() < 1e-6));
+    engine.stop().unwrap();
+    assert!(!pull.render(&mut buf));
+}
