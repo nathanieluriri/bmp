@@ -87,6 +87,7 @@ void main() {
     expect(h.backend.calls, contains('startHub:48090:true'));
     expect(find.text('Ready to play'), findsOneWidget);
     expect(find.byKey(const Key('empty')), findsOneWidget);
+    expect(find.byKey(const Key('this-name')), findsOneWidget);
     // Never the 0.0.0.0 it binds: nobody can dial that.
     expect(find.textContaining('0.0.0.0'), findsNothing);
   });

@@ -383,40 +383,50 @@ class _SourcePageState extends State<SourcePage> {
       actions: [_settingsButton()],
       dock: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          RoundButton(
-            key: const Key('disconnect'),
-            icon: Icons.stop_rounded,
-            label: 'Stop sending',
-            size: 56,
-            onTap: _disconnect,
+          _Captioned(
+            caption: 'Stop',
+            child: RoundButton(
+              key: const Key('disconnect'),
+              icon: Icons.stop_rounded,
+              label: 'Stop sending',
+              size: 56,
+              onTap: _disconnect,
+            ),
           ),
-          FromHere(
-            builder: (context, fx, at) => RoundButton(
-              key: const Key('pause'),
-              icon: s.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-              label: s.paused ? 'Resume' : 'Pause',
-              primary: true,
-              size: 64,
-              onTap: () {
-                s.paused ? fx.shards(at(), count: 5) : fx.puff(at());
-                _pause(!s.paused);
-              },
+          _Captioned(
+            caption: s.paused ? 'Resume' : 'Pause',
+            child: FromHere(
+              builder: (context, fx, at) => RoundButton(
+                key: const Key('pause'),
+                icon: s.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                label: s.paused ? 'Resume' : 'Pause',
+                primary: true,
+                size: 64,
+                onTap: () {
+                  s.paused ? fx.shards(at(), count: 5) : fx.puff(at());
+                  _pause(!s.paused);
+                },
+              ),
             ),
           ),
           if (widget.platform.isPhone)
-            RoundButton(
-              key: const Key('quiet'),
-              icon: quiet ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-              label: quiet
-                  ? 'Play on this phone too'
-                  : 'Silence this phone while sending',
-              active: quiet,
-              size: 56,
-              onTap: _toggleQuiet,
+            _Captioned(
+              caption: quiet ? 'Silent here' : 'Also here',
+              child: RoundButton(
+                key: const Key('quiet'),
+                icon: quiet ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                label: quiet
+                    ? 'Play on this phone too'
+                    : 'Silence this phone while sending',
+                active: quiet,
+                size: 56,
+                onTap: _toggleQuiet,
+              ),
             )
           else
-            const SizedBox(width: 56),
+            const SizedBox(width: 72),
         ],
       ),
       children: [
@@ -442,6 +452,8 @@ class _SourcePageState extends State<SourcePage> {
           key: const Key('capture-state'),
           style: Look.body.copyWith(color: silent ? Look.dim : Look.accent),
         ),
+        const SizedBox(height: 10),
+        _Signal(sendQuality(s), key: const Key('signal')),
         const SizedBox(height: 26),
         Waveform(level: silent ? 0 : s.level, height: 56),
         if (quiet && widget.platform.isPhone) ...[
@@ -466,6 +478,66 @@ class _SourcePageState extends State<SourcePage> {
     setState(() => widget.settings.quiet = on);
     widget.settings.save();
     unawaited(widget.platform.setQuiet(on));
+  }
+}
+
+/// A dock button with its word under it, so nobody has to guess what an icon does.
+class _Captioned extends StatelessWidget {
+  const _Captioned({required this.caption, required this.child});
+
+  final String caption;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: 72,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            child,
+            const SizedBox(height: 6),
+            ExcludeSemantics(
+              child: Text(caption,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: Look.small.copyWith(color: Look.ink)),
+            ),
+          ],
+        ),
+      );
+}
+
+/// The Wi-Fi in one word and a coloured dot.
+class _Signal extends StatelessWidget {
+  const _Signal(this.quality, {super.key});
+
+  final String quality;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (quality) {
+      'good Wi-Fi' => Look.accent,
+      'fair Wi-Fi' => const Color(0xFFFFD27A),
+      'weak Wi-Fi' => Look.warn,
+      _ => Look.dim,
+    };
+    final words = switch (quality) {
+      'measuring' => 'Checking the Wi-Fi',
+      'weak Wi-Fi' => 'Weak Wi-Fi. Move closer to the router if it stutters.',
+      _ => '${quality[0].toUpperCase()}${quality.substring(1)}',
+    };
+    return Row(
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+        ),
+        const SizedBox(width: 8),
+        Flexible(child: Text(words, style: Look.small.copyWith(color: color))),
+      ],
+    );
   }
 }
 

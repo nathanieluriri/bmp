@@ -185,6 +185,17 @@ String linkQuality(PeerDto p) {
   return 'good Wi-Fi';
 }
 
+/// How the sender's link looks from its side, from the round trip it measures.
+String sendQuality(SourceStateDto s) {
+  if (s.rttMs <= 0) {
+    return 'measuring';
+  }
+  if (s.rttMs > 120) {
+    return 'weak Wi-Fi';
+  }
+  return s.rttMs > 40 ? 'fair Wi-Fi' : 'good Wi-Fi';
+}
+
 /// True when a source is sending audio the hub can play.
 bool isLive(String state) => state == 'live';
 
