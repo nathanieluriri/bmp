@@ -100,7 +100,7 @@ cargo test --workspace                 # 223 passed / 0 failed
                                        # bmp-networking 36+19+10, bmp-bridge 1, bmp-cli 1
 cargo build --release -p bmp-cli       # warning-free
 (cd packages/bmp_bridge && flutter test)   # 49
-(cd packages/bmp_ui     && flutter test)   # 45
+(cd packages/bmp_ui     && flutter test)   # 56
 (cd apps/desktop        && flutter test)   # 1
 (cd apps/mobile         && flutter test)   # 5
 flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge packages/bmp_ui   # No issues found
@@ -161,7 +161,7 @@ rust/bmp-networking/        UDP transport, hub, sender, uplink (reconnecting sen
 rust/bmp-cli/               main.rs: hub | source | tone | wav | devices | selftest
 rust/bmp-bridge/            flutter_rust_bridge surface (api.rs + frb_generated.rs), native.rs = JNI
 packages/bmp_bridge/        Dart package: generated bindings + hub/source controllers
-packages/bmp_ui/            the whole UI: both screens, controls, effects (Sakuga VFX port, MIT)
+packages/bmp_ui/            the whole UI: home, sending, playing, settings, controls, 3D art, glass, effects (Sakuga VFX port, MIT)
 apps/desktop/               Windows shell around bmp_ui
 apps/mobile/                Android shell around bmp_ui + Kotlin CaptureService and HubService
 docs/TESTING.md             §A proven in the sandbox, §B the 8 AC, §C findings
@@ -184,8 +184,8 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
    (`adb install -r app-release.apk`). Phone and PC on the same Wi-Fi.
 3. On the PC run `bmp-cli.exe hub` (or the desktop app). First run: allow UDP
    48090 and 5353 through Windows Firewall.
-4. On the phone open **Send**, tap the PC in the list and accept Android's capture
-   dialog. Compare the 6-digit code on both screens and press **Allow** on the PC (in
+4. On the phone choose **On another device**, tap the PC in **Choose a device** and
+   accept Android's capture dialog. Compare the 6-digit code on both screens and press **Allow** on the PC (in
    the hub console type `a 1`; `l` list, `d 1` deny, `q` quit).
 5. Play music. The meters on both screens must move and the hub's counters climb.
    Then, each on its own: pause in the player, **Pause** in BMP on the phone, and the
@@ -197,7 +197,7 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
 6. Play a YouTube video on the PC at the same time — both must be audible and
    neither may stutter. Then turn the phone's Wi-Fi off for 10 s and back on: the
    hub drops the source and re-accepts it **without** a new consent prompt.
-7. Swap roles: **Receive** on the phone, **Send** on the PC. Play something on the PC,
+7. Swap roles: **On this phone** on the phone, **On another device** on the PC. Play something on the PC,
    lock the phone, swipe the app away: it must keep playing until Stop in the
    notification. Unplug the phone's headphones: it must pause.
 8. If nothing is audible, run `bmp-cli.exe hub --record %TEMP%\hub.wav --seconds 20`
