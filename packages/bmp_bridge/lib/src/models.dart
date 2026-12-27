@@ -160,9 +160,9 @@ bool peerNeedsDecision(PeerDto p) => !p.accepted;
 String sourceStateHint(String state) => switch (state) {
       'idle' => 'Not sending.',
       'connecting' => 'Saying hello…',
-      'verifying' => 'Check that both screens show the same code.',
+      'verifying' => 'Check that both screens show the same numbers.',
       'waiting for approval' =>
-        'Check the code matches, then press Allow on the other device.',
+        'Check that both screens show the same numbers, then press Allow on the other device.',
       'live' => 'Sending.',
       'lost' => 'Connection lost, trying again…',
       'rejected' => 'The other device refused.',

@@ -16,6 +16,7 @@ Future<void> mountApp(
   BmpPlatform platform, {
   String directory = '',
   String? startupError,
+  bool intro = false,
 }) async {
   await tester.binding.setSurfaceSize(const Size(500, 2000));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -27,6 +28,7 @@ Future<void> mountApp(
     directory: directory,
     findAddress: () async => '192.168.1.30',
     startupError: startupError,
+    intro: intro,
   ));
   await settle(tester);
 }
@@ -34,48 +36,97 @@ Future<void> mountApp(
 /// Unmounts, so the shell cancels its poll timers.
 Future<void> close(WidgetTester tester) => tester.pumpWidget(const SizedBox());
 
+/// Long enough for one page to replace another.
+Future<void> change(WidgetTester tester) async {
+  await settle(tester);
+  await tester.pump(const Duration(milliseconds: 300));
+  await settle(tester);
+}
+
 void main() {
-  testWidgets('a phone opens on Send and can become the hub', (tester) async {
+  testWidgets('a phone can play: one tap and it is ready', (tester) async {
     final backend = FakeBmpBackend();
     final phone = FakePhone();
     await mountApp(tester, backend, phone);
-    expect(find.byKey(const Key('browse')), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('send-false')));
-    await settle(tester);
-    // Android picks the output, so there is nothing to choose.
-    expect(find.byKey(const Key('device-dropdown')), findsNothing);
-    await tester.tap(find.byKey(const Key('start-stop')));
-    await settle(tester);
+    expect(find.text('On this phone'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('go-play')));
+    await change(tester);
 
     expect(backend.lastHub!.name, 'Pixel 8');
     expect(phone.calls, contains('hubStarted:192.168.1.30'));
     expect(find.text('192.168.1.30:48090'), findsOneWidget);
+    expect(find.text('Ready to play'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('start-stop')));
+    await change(tester);
+    expect(phone.calls, contains('hubStopped'));
+    expect(find.byKey(const Key('go-play')), findsOneWidget);
     await close(tester);
   });
 
-  testWidgets('a PC opens on Receive and can send its own sound', (tester) async {
+  testWidgets('a PC can send its own sound', (tester) async {
     final backend = FakeBmpBackend();
     await mountApp(tester, backend, BmpPlatform());
-    expect(find.byKey(const Key('device-dropdown')), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('send-true')));
-    await settle(tester);
-    expect(find.byKey(const Key('quiet')), findsNothing);
+    expect(find.text('On this PC'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('go-send')));
+    await change(tester);
     await tester.tap(find.byKey(const Key('hub-192.168.1.10:48090')));
-    await settle(tester);
+    await change(tester);
 
     expect(backend.lastSource!.loopback, isTrue);
     expect(backend.lastSource!.platform, 'windows');
+    expect(find.byKey(const Key('quiet')), findsNothing);
+    await close(tester);
+  });
+
+  testWidgets('the last device is one tap away', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('bmp-ui');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    BmpSettings('${dir.path}/bmp-settings.json').remember(
+        (name: 'Office PC', address: '10.0.0.7:48090', fingerprint: 'F00D'));
+    final backend = FakeBmpBackend();
+    await mountApp(tester, backend, FakePhone(), directory: dir.path);
+    await tester.tap(find.byKey(const Key('last')));
+    await change(tester);
+    expect(backend.calls, contains('startSource:10.0.0.7:48090'));
+    expect(backend.lastSource!.expectFingerprint, 'F00D');
+    await close(tester);
+  });
+
+  testWidgets('back goes to the question, but leaves the app while sound moves',
+      (tester) async {
+    bool canPop() => tester
+        .widgetList<PopScope<Object?>>(find.bySubtype<PopScope<Object?>>())
+        .last
+        .canPop;
+    final backend = FakeBmpBackend();
+    await mountApp(tester, backend, FakePhone());
+    expect(canPop(), isTrue);
+    await tester.tap(find.byKey(const Key('go-send')));
+    await change(tester);
+    expect(canPop(), isFalse);
+    await tester.binding.handlePopRoute();
+    await change(tester);
+    expect(find.byKey(const Key('go-send')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('go-play')));
+    await change(tester);
+    expect(canPop(), isTrue);
     await close(tester);
   });
 
   testWidgets('becoming the hub stops sending first', (tester) async {
-    final backend = FakeBmpBackend(source: fakeSourceState());
+    final backend = FakeBmpBackend()..failOn = 'startHub';
     final phone = FakePhone();
     await mountApp(tester, backend, phone);
-    await tester.tap(find.byKey(const Key('send-false')));
-    await settle(tester);
+    await tester.tap(find.byKey(const Key('go-play')));
+    await change(tester);
+    expect(find.byKey(const Key('hub-error')), findsOneWidget);
+
+    backend
+      ..failOn = null
+      ..sourceStateValue = fakeSourceState();
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.byKey(const Key('start-stop')));
     await settle(tester);
     expect(backend.calls,
@@ -85,18 +136,60 @@ void main() {
   });
 
   testWidgets('sending stops the hub first', (tester) async {
-    final backend = FakeBmpBackend(hub: fakeHubState());
+    final backend = FakeBmpBackend();
     final phone = FakePhone();
     await mountApp(tester, backend, phone);
-    // A hub that outlived the window is what opens.
-    expect(find.text('Ready to play'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('send-true')));
-    await settle(tester);
+    await tester.tap(find.byKey(const Key('go-send')));
+    await change(tester);
+    backend.hubStateValue = fakeHubState();
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.byKey(const Key('hub-192.168.1.10:48090')));
     await settle(tester);
     expect(backend.calls,
         containsAllInOrder(['stopHub', 'startSource:192.168.1.10:48090']));
     expect(phone.calls, contains('hubStopped'));
+    await close(tester);
+  });
+
+  testWidgets('a hub that outlived the window is what opens, without the intro',
+      (tester) async {
+    await mountApp(tester, FakeBmpBackend(hub: fakeHubState()), FakePhone(),
+        intro: true);
+    expect(find.text('Ready to play'), findsOneWidget);
+    expect(find.byKey(const Key('intro')), findsNothing);
+    await close(tester);
+  });
+
+  testWidgets('a hub that starts after going back is still shown', (tester) async {
+    final backend = FakeBmpBackend();
+    await mountApp(tester, backend, FakePhone());
+    backend.hubStateValue = fakeHubState();
+    await tester.pump(const Duration(milliseconds: 500));
+    await change(tester);
+    expect(find.text('Ready to play'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('the intro plays once and gives way to the app', (tester) async {
+    await mountApp(tester, FakeBmpBackend(), FakePhone(), intro: true);
+    expect(find.byKey(const Key('intro')), findsOneWidget);
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    expect(find.byKey(const Key('intro')), findsNothing);
+    await tester.tap(find.byKey(const Key('go-send')));
+    await change(tester);
+    expect(find.byKey(const Key('browse')), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('a tap cuts the intro short', (tester) async {
+    await mountApp(tester, FakeBmpBackend(), FakePhone(), intro: true);
+    await tester.tap(find.byKey(const Key('intro')));
+    for (var i = 0; i < 15; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    expect(find.byKey(const Key('intro')), findsNothing);
     await close(tester);
   });
 
@@ -120,20 +213,22 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('bmp-ui');
     addTearDown(() => dir.deleteSync(recursive: true));
     await mountApp(tester, FakeBmpBackend(), BmpPlatform(), directory: dir.path);
+    await tester.tap(find.byKey(const Key('settings')));
+    await change(tester);
     await tester.tap(find.byKey(const Key('buffer-250')));
     await settle(tester);
     await close(tester);
 
     final backend = FakeBmpBackend();
     await mountApp(tester, backend, BmpPlatform(), directory: dir.path);
-    await tester.tap(find.byKey(const Key('start-stop')));
+    await tester.tap(find.byKey(const Key('go-play')));
     await settle(tester);
     expect(backend.lastBufferMs, 250);
     await close(tester);
 
     File('${dir.path}/bmp-settings.json').writeAsStringSync('{broken');
     await mountApp(tester, FakeBmpBackend(), BmpPlatform(), directory: dir.path);
-    expect(find.byKey(const Key('start-stop')), findsOneWidget);
+    expect(find.byKey(const Key('go-play')), findsOneWidget);
     await close(tester);
   });
 
@@ -144,7 +239,7 @@ void main() {
         startupError: 'Failed to load dynamic library "bmp_bridge.dll"');
     expect(find.byKey(const Key('startup-error')), findsOneWidget);
     expect(find.textContaining('bmp_bridge.dll'), findsOneWidget);
-    expect(find.byKey(const Key('start-stop')), findsOneWidget);
+    expect(find.byKey(const Key('go-play')), findsOneWidget);
     expect(backend.calls, isEmpty);
     await close(tester);
   });

@@ -28,6 +28,9 @@ class BmpPlatform extends ChangeNotifier {
   /// Wraps a network scan, for systems that filter the replies otherwise.
   Future<void> scanning(bool on) async {}
 
+  /// Completes when the system's splash screen is gone.
+  Future<void> splashDone() async {}
+
   Future<void> hubStarted(String address) async {}
 
   Future<void> hubStopped() async {}

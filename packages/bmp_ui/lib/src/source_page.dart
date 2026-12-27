@@ -5,10 +5,12 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
 
+import 'art.dart';
 import 'controls.dart';
 import 'effects.dart';
 import 'platform.dart';
@@ -40,7 +42,10 @@ class SourcePage extends StatefulWidget {
     required this.platform,
     required this.settings,
     this.beforeStart,
+    this.onBack,
+    this.onSettings,
     this.autoScan = true,
+    this.goTo,
   });
 
   final SourceController source;
@@ -49,7 +54,12 @@ class SourcePage extends StatefulWidget {
 
   /// Lets the shell stop the hub first: a device is one or the other.
   final Future<void> Function()? beforeStart;
+  final VoidCallback? onBack;
+  final VoidCallback? onSettings;
   final bool autoScan;
+
+  /// Connect here straight away instead of asking.
+  final KnownHub? goTo;
 
   @override
   State<SourcePage> createState() => _SourcePageState();
@@ -70,9 +80,14 @@ class _SourcePageState extends State<SourcePage> {
     super.initState();
     _wasLive = source.live;
     source.addListener(_onSource);
-    if (widget.autoScan) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _scan());
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final to = widget.goTo;
+      if (to != null && !source.started) {
+        unawaited(_connect(to.address, fingerprint: to.fingerprint).then((_) => _scan()));
+      } else if (widget.autoScan) {
+        _scan();
+      }
+    });
   }
 
   @override
@@ -95,7 +110,7 @@ class _SourcePageState extends State<SourcePage> {
       }
       if (mounted) {
         final size = MediaQuery.sizeOf(context);
-        FxLayer.of(context).snap(Offset(size.width / 2, size.height * 0.36));
+        FxLayer.of(context).snap(Offset(size.width / 2, size.height * 0.34));
       }
     }
     _wasLive = live;
@@ -157,365 +172,306 @@ class _SourcePageState extends State<SourcePage> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([source, widget.platform]),
-      builder: (context, _) {
-        final captureError = widget.platform.captureError;
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 620),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (captureError != null)
-                  SkNote(captureError,
-                      key: const Key('capture-error'),
-                      onDismiss: widget.platform.clearCaptureError),
-                if (_notice != null)
-                  SkNote(_notice!,
-                      key: const Key('notice'),
-                      onDismiss: () => setState(() => _notice = null)),
-                if (source.started)
-                  source.live ? _live(context) : _connecting(context)
-                else
-                  ..._idle(context),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([source, widget.platform]),
+        builder: (context, _) => source.live
+            ? _live()
+            : source.started
+                ? _connecting()
+                : _idle(),
+      );
 
-  List<Widget> _idle(BuildContext context) {
-    final sk = Sk.of(context);
+  List<Widget> get _notes => [
+        if (widget.platform.captureError case final error?)
+          Note(error,
+              key: const Key('capture-error'),
+              onDismiss: widget.platform.clearCaptureError),
+        if (_notice case final notice?)
+          Note(notice,
+              key: const Key('notice'),
+              onDismiss: () => setState(() => _notice = null)),
+      ];
+
+  Widget _settingsButton() => GlassButton(
+        key: const Key('settings'),
+        icon: Icons.settings_rounded,
+        label: 'Settings',
+        onTap: widget.onSettings,
+      );
+
+  Widget _idle() {
     final state = source.state;
     final ended = source.error != null || (state?.error.isNotEmpty ?? false);
     final known = [
       for (final h in widget.settings.hubs)
         if (!_found.any((f) => f.fingerprint == h.fingerprint)) h,
     ];
-    return [
-      if (ended) SkNote(source.hint, key: const Key('ended')),
-      SkCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(child: Text('Play on', style: sk.title)),
-                SkButton(
-                  key: const Key('browse'),
-                  label: _scanning ? 'Looking' : 'Look again',
-                  icon: Icons.radar_rounded,
-                  busy: _scanning,
-                  onTap: _scan,
-                ),
-              ],
+    final there = Art.device(!widget.platform.isPhone);
+    return Stage(
+      color: Look.teal,
+      leading: widget.onBack == null
+          ? null
+          : GlassButton(
+              key: const Key('back'),
+              icon: Icons.arrow_back_rounded,
+              label: 'Back',
+              onTap: widget.onBack,
             ),
-            const SizedBox(height: 12),
-            for (final h in _found)
-              _HubRow(
-                key: Key('hub-${h.host}:${h.port}'),
-                name: h.name,
-                detail: h.compatible
-                    ? '${h.host}:${h.port}'
-                    : 'Runs another BMP version. Update both devices.',
-                icon: Icons.speaker_rounded,
-                onTap: _starting || !h.compatible
-                    ? null
-                    : () => _connect('${h.host}:${h.port}',
-                        fingerprint: h.fingerprint),
-              ),
-            for (final h in known)
-              _HubRow(
-                key: Key('known-${h.address}'),
-                name: h.name,
-                detail: 'Used before · ${h.address}',
-                icon: Icons.history_rounded,
-                onTap: _starting
-                    ? null
-                    : () => _connect(h.address, fingerprint: h.fingerprint),
-                onRemove: () => setState(() => widget.settings.forget(h)),
-              ),
-            if (_found.isEmpty && !_scanning)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Text(
-                  'Nothing found yet. On the other device open BMP, choose '
-                  'Receive and press Start listening. Both must be on the same '
-                  'Wi-Fi.',
-                  key: const Key('nothing-found'),
-                  style: sk.body,
-                ),
-              ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('address'),
-                    controller: _address,
-                    keyboardType: TextInputType.url,
-                    autocorrect: false,
-                    style: sk.body,
-                    decoration: const InputDecoration(hintText: 'Or type an address'),
-                    onSubmitted: _starting ? null : _connect,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                SkIconButton(
-                  key: const Key('connect'),
-                  icon: Icons.arrow_forward_rounded,
-                  label: 'Connect to this address',
-                  primary: true,
-                  onTap: _starting ? null : () => _connect(_address.text),
-                ),
-              ],
-            ),
-          ],
+      actions: [
+        GlassButton(
+          key: const Key('browse'),
+          icon: Icons.refresh_rounded,
+          label: 'Look again',
+          busy: _scanning,
+          onTap: _scan,
         ),
-      ),
-      SkCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (widget.platform.isPhone) ...[
-              _quietToggle(),
-              const SizedBox(height: 10),
-              Text(
-                'Android will ask to record the screen. That is its only way to '
-                'share sound: BMP takes the audio and never looks at the picture. '
-                'Calls are never captured.',
-                style: sk.small,
-              ),
-            ] else
-              Text(
-                'Sends everything this PC plays. Your own speakers keep playing as '
-                'they are.',
-                style: sk.small,
-              ),
-          ],
-        ),
-      ),
-    ];
-  }
-
-  Widget _quietToggle() => SkToggle(
-        key: const Key('quiet'),
-        title: 'Silence this phone while sending',
-        subtitle: 'The other device still hears everything. Your volume comes back '
-            'afterwards.',
-        value: widget.settings.quiet,
-        onChanged: (on) {
-          setState(() => widget.settings.quiet = on);
-          widget.settings.save();
-          if (source.started) {
-            unawaited(widget.platform.setQuiet(on));
-          }
-        },
-      );
-
-  Widget _connecting(BuildContext context) {
-    final sk = Sk.of(context);
-    final asking = source.sas.isNotEmpty;
-    return SkCard(
-      tone: SkCardTone.tinted,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(asking ? 'Same code over there?' : 'Connecting', style: sk.title),
-          const SizedBox(height: 4),
-          Text(source.hint, key: const Key('hint'), style: sk.body),
-          const SizedBox(height: 16),
-          if (asking)
-            SasDigits(source.sas, key: const Key('sas'))
-          else
-            LinearProgressIndicator(
-              minHeight: 8,
-              color: sk.deep,
-              backgroundColor: sk.track,
-              borderRadius: BorderRadius.circular(4),
-            ),
-          const SizedBox(height: 18),
-          SkButton(
-            key: const Key('disconnect'),
-            label: 'Cancel',
-            icon: Icons.close_rounded,
-            onTap: _disconnect,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _live(BuildContext context) {
-    final sk = Sk.of(context);
-    final s = source.state!;
-    final rtt = s.rttMs < 0 ? 'measuring' : '${s.rttMs.toStringAsFixed(0)} ms away';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      ],
       children: [
-        SkCard(
-          tone: SkCardTone.tinted,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(s.hubName.isEmpty ? s.hub : s.hubName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: sk.title),
-                  ),
-                  SkChip(
-                    s.paused ? 'paused' : (s.idle ? 'waiting' : 'sending'),
-                    key: const Key('capture-state'),
-                    lit: !s.paused && !s.idle,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(source.hint, key: const Key('hint'), style: sk.body),
-              const SizedBox(height: 16),
-              SkMeter(level: s.paused || s.idle ? 0 : s.level, height: 26),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: Builder(
-                      builder: (context) => SkButton(
-                        key: const Key('pause'),
-                        label: s.paused ? 'Resume' : 'Pause',
-                        icon: s.paused
-                            ? Icons.play_arrow_rounded
-                            : Icons.pause_rounded,
-                        kind: SkButtonKind.primary,
-                        big: true,
-                        onTap: () {
-                          final fx = FxLayer.of(context);
-                          s.paused
-                              ? fx.shards(context.anchor(), count: 5)
-                              : fx.puff(context.anchor());
-                          _pause(!s.paused);
-                        },
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  SkButton(
-                    key: const Key('disconnect'),
-                    label: 'Stop',
-                    icon: Icons.stop_rounded,
-                    big: true,
-                    onTap: _disconnect,
-                  ),
-                ],
-              ),
-              if (widget.platform.isPhone) ...[
-                const SizedBox(height: 14),
-                _quietToggle(),
-              ],
-            ],
+        const SizedBox(height: 20),
+        Text('Choose a device', style: Look.display),
+        const SizedBox(height: 8),
+        Text('Both devices need BMP open and the same Wi-Fi.',
+            style: Look.body.copyWith(color: Look.dim)),
+        const SizedBox(height: 20),
+        ..._notes,
+        if (ended) Note(source.hint, key: const Key('ended')),
+        for (final h in _found)
+          DeviceRow(
+            key: Key('hub-${h.host}:${h.port}'),
+            name: h.name,
+            detail: h.compatible
+                ? 'Ready to play'
+                : 'Runs another BMP version. Update both devices.',
+            art: there,
+            onTap: _starting || !h.compatible
+                ? null
+                : () => _connect('${h.host}:${h.port}', fingerprint: h.fingerprint),
           ),
+        for (final h in known)
+          DeviceRow(
+            key: Key('known-${h.address}'),
+            name: h.name,
+            detail: 'Used before',
+            art: there,
+            onTap: _starting
+                ? null
+                : () => _connect(h.address, fingerprint: h.fingerprint),
+          ),
+        if (_found.isEmpty)
+          Panel(
+            child: Text(
+              _scanning
+                  ? 'Looking for devices on your Wi-Fi.'
+                  : 'Nothing found yet. On the other device, open BMP and choose '
+                      '"On this ${widget.platform.isPhone ? 'PC' : 'phone'}".',
+              key: Key(_scanning ? 'looking' : 'nothing-found'),
+              style: Look.body,
+            ),
+          ),
+        const SizedBox(height: 22),
+        Text('Not in the list?', style: Look.heading),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const Key('address'),
+                controller: _address,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                style: Look.body,
+                decoration: const InputDecoration(
+                    hintText: 'Type the address it shows'),
+                onSubmitted: _starting ? null : _connect,
+              ),
+            ),
+            const SizedBox(width: 12),
+            RoundButton(
+              key: const Key('connect'),
+              icon: Icons.arrow_forward_rounded,
+              label: 'Connect to this address',
+              primary: true,
+              onTap: _starting ? null : () => _connect(_address.text),
+            ),
+          ],
         ),
-        SkCard(
-          child: Column(
-            key: const Key('stats'),
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Under the hood', style: sk.heading),
-              const SizedBox(height: 6),
-              Text(
-                '${s.packetCount} packets · ${formatBytes(s.byteCount)} · ${s.codec}',
-                style: sk.small,
-              ),
-              Text('$rtt · ${bufferingLabel(source.buffering)}',
-                  key: const Key('buffering'), style: sk.small),
-              Text('encode ${s.encodeMicros} µs/block · ${s.reconnects} reconnects',
-                  style: sk.small),
-              if (s.dropCount > 0)
-                Text(
-                  '${s.dropCount * 10} ms dropped because the network could not '
-                  'keep up',
-                  style: sk.small.copyWith(color: sk.accent),
-                ),
-            ],
-          ),
+        const SizedBox(height: 22),
+        Text(
+          widget.platform.isPhone
+              ? 'Android will ask to record the screen. That is its only way to share '
+                  'sound: BMP takes the audio and never looks at the picture. Calls '
+                  'are never captured.'
+              : 'Sends everything this PC plays. Your own speakers keep playing as '
+                  'they are.',
+          style: Look.small,
         ),
       ],
     );
   }
-}
 
-class _HubRow extends StatelessWidget {
-  const _HubRow({
-    super.key,
-    required this.name,
-    required this.detail,
-    required this.icon,
-    required this.onTap,
-    this.onRemove,
-  });
-
-  final String name;
-  final String detail;
-  final IconData icon;
-  final VoidCallback? onTap;
-  final VoidCallback? onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Squashy(
-              onTap: onTap,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                decoration: BoxDecoration(
-                  color: onTap == null ? sk.track : sk.page,
-                  borderRadius: BorderRadius.circular(Sk.radius),
-                  border: Border.all(color: sk.line, width: Sk.border),
-                ),
-                child: Row(
-                  children: [
-                    Icon(icon, color: sk.line),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: sk.heading),
-                          Text(detail, style: sk.small),
-                        ],
-                      ),
-                    ),
-                    Icon(Icons.chevron_right_rounded, color: sk.ink),
-                  ],
-                ),
+  Widget _connecting() {
+    final asking = source.sas.isNotEmpty;
+    return Stage(
+      color: Look.teal,
+      align: MainAxisAlignment.center,
+      dock: PillButton(
+        key: const Key('disconnect'),
+        label: 'Cancel',
+        onTap: _disconnect,
+      ),
+      children: [
+        ..._notes,
+        const _Pair(),
+        const SizedBox(height: 18),
+        Text(asking ? 'Do the numbers match?' : 'Connecting',
+            textAlign: TextAlign.center, style: Look.display),
+        const SizedBox(height: 10),
+        Text(source.hint,
+            key: const Key('hint'),
+            textAlign: TextAlign.center,
+            style: Look.body.copyWith(color: Look.dim)),
+        const SizedBox(height: 28),
+        if (asking)
+          SasDigits(source.sas, key: const Key('sas'))
+        else
+          const Center(
+            child: SizedBox(
+              width: 160,
+              child: LinearProgressIndicator(
+                minHeight: 4,
+                color: Look.ink,
+                backgroundColor: Color(0x33FFFFFF),
+                borderRadius: BorderRadius.all(Radius.circular(2)),
               ),
             ),
           ),
-          if (onRemove != null) ...[
-            const SizedBox(width: 8),
-            SkIconButton(
-              icon: Icons.close_rounded,
-              label: 'Forget $name',
-              size: 36,
-              onTap: onRemove,
-            ),
-          ],
-        ],
-      ),
+      ],
     );
   }
+
+  Widget _live() {
+    final s = source.state!;
+    final name = s.hubName.isEmpty ? s.hub : s.hubName;
+    final quiet = widget.settings.quiet;
+    final silent = s.paused || s.idle;
+    return Stage(
+      color: Look.of(name),
+      align: MainAxisAlignment.spaceEvenly,
+      actions: [_settingsButton()],
+      dock: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          RoundButton(
+            key: const Key('disconnect'),
+            icon: Icons.stop_rounded,
+            label: 'Stop sending',
+            size: 56,
+            onTap: _disconnect,
+          ),
+          FromHere(
+            builder: (context, fx, at) => RoundButton(
+              key: const Key('pause'),
+              icon: s.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+              label: s.paused ? 'Resume' : 'Pause',
+              primary: true,
+              size: 64,
+              onTap: () {
+                s.paused ? fx.shards(at(), count: 5) : fx.puff(at());
+                _pause(!s.paused);
+              },
+            ),
+          ),
+          if (widget.platform.isPhone)
+            RoundButton(
+              key: const Key('quiet'),
+              icon: quiet ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+              label: quiet
+                  ? 'Play on this phone too'
+                  : 'Silence this phone while sending',
+              active: quiet,
+              size: 56,
+              onTap: _toggleQuiet,
+            )
+          else
+            const SizedBox(width: 56),
+        ],
+      ),
+      children: [
+        ..._notes,
+        Center(
+          child: Floating(
+            moving: !silent,
+            child: ArtImage(Art.device(!widget.platform.isPhone), size: math.min(340, MediaQuery.sizeOf(context).height * 0.4)),
+          ),
+        ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+        Text(name,
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: Look.display),
+        const SizedBox(height: 6),
+        Text(
+          s.paused
+              ? 'Paused'
+              : s.idle
+                  ? 'Connected. Play something and it comes out over there.'
+                  : 'Playing there now',
+          key: const Key('capture-state'),
+          style: Look.body.copyWith(color: silent ? Look.dim : Look.accent),
+        ),
+        const SizedBox(height: 26),
+        Waveform(level: silent ? 0 : s.level, height: 56),
+        if (quiet && widget.platform.isPhone) ...[
+          const SizedBox(height: 20),
+          Text('This phone is silent. Its volume comes back when you stop.',
+              style: Look.small),
+        ],
+        if (s.dropCount > 0) ...[
+          const SizedBox(height: 20),
+          Text('The Wi-Fi could not keep up for ${formatMs(s.dropCount * 10)}.',
+              key: const Key('dropped'),
+              style: Look.small.copyWith(color: Look.warn)),
+        ],
+          ],
+        ),
+      ],
+    );
+  }
+
+  void _toggleQuiet() {
+    final on = !widget.settings.quiet;
+    setState(() => widget.settings.quiet = on);
+    widget.settings.save();
+    unawaited(widget.platform.setQuiet(on));
+  }
+}
+
+/// The two devices, held together by the rings.
+class _Pair extends StatelessWidget {
+  const _Pair();
+
+  @override
+  Widget build(BuildContext context) => const FittedBox(
+        fit: BoxFit.scaleDown,
+        child: SizedBox(
+          width: 350,
+          height: 220,
+          child: Stack(
+            children: [
+              Positioned(
+                  left: 128,
+                  top: 0,
+                  child: Floating(child: ArtImage(Art.laptop, size: 220))),
+              Positioned(
+                  left: -8,
+                  top: 12,
+                  child: Floating(shift: 0.4, child: ArtImage(Art.phone, size: 200))),
+              Positioned(
+                  left: 122,
+                  top: 118,
+                  child: Floating(shift: 0.7, child: ArtImage(Art.rings, size: 96))),
+            ],
+          ),
+        ),
+      );
 }

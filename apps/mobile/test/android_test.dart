@@ -47,10 +47,11 @@ void main() {
     await a.scanning(true);
     await a.hubStarted('192.168.1.30');
     await a.hubStopped();
+    await a.splashDone();
     await a.stopCapture();
     expect(calls, [
       'startCapture', 'capturePaused:true', 'quiet:false', 'multicast:true',
-      'startHub:192.168.1.30', 'stopHub', 'stopCapture',
+      'startHub:192.168.1.30', 'stopHub', 'splash', 'stopCapture',
     ]);
   });
 
@@ -88,5 +89,6 @@ void main() {
     expect(await a.deviceName(), 'Android phone');
     expect(await a.startCapture(), isFalse);
     expect(a.captureError, isNotNull);
+    await a.splashDone();
   });
 }

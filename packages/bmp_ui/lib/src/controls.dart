@@ -1,8 +1,7 @@
 // The in-SDK Material library is deliberate, see AGENTS.md.
 // ignore_for_file: deprecated_member_use
 
-/// The controls: plain at rest, two flat tones and an outline, and squashy when
-/// touched. Behaviour after Sakuga VFX (MIT, see THIRD_PARTY.txt).
+/// The controls both apps are made of.
 library;
 
 import 'dart:math' as math;
@@ -10,21 +9,23 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'art.dart';
 import 'effects.dart';
+import 'glass.dart';
 import 'motion.dart';
 import 'theme.dart';
 
-/// Squashes while pressed and springs back past its size. Handles touch, mouse,
-/// keyboard and screen readers in one place.
-class Squashy extends StatefulWidget {
-  const Squashy({
+/// Gives way a little under the finger. Works with keyboard and screen readers.
+class Pressable extends StatefulWidget {
+  const Pressable({
     super.key,
     required this.onTap,
     required this.child,
     this.semanticLabel,
     this.toggled,
     this.selected,
-    this.radius = Sk.radius,
+    this.radius = Look.radius,
+    this.give = 0.05,
   });
 
   final VoidCallback? onTap;
@@ -33,12 +34,13 @@ class Squashy extends StatefulWidget {
   final bool? toggled;
   final bool? selected;
   final double radius;
+  final double give;
 
   @override
-  State<Squashy> createState() => _SquashyState();
+  State<Pressable> createState() => _PressableState();
 }
 
-class _SquashyState extends State<Squashy> {
+class _PressableState extends State<Pressable> {
   bool _down = false;
   bool _focused = false;
 
@@ -74,22 +76,18 @@ class _SquashyState extends State<Squashy> {
           onTapCancel: enabled ? () => _press(false) : null,
           onTap: widget.onTap,
           child: SpringValue(
-            target: _down ? 0.86 : 1,
-            stiffness: 520,
-            damping: 15,
-            builder: (context, y, child) => Transform.scale(
-              scaleX: 1 + (1 - y) * 0.35,
-              scaleY: y,
-              child: child,
-            ),
+            target: _down ? 1 - widget.give : 1,
+            stiffness: 480,
+            damping: 26,
+            builder: (context, s, child) => Transform.scale(scale: s, child: child),
             child: DecoratedBox(
               position: DecorationPosition.foreground,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(widget.radius + 4),
+                borderRadius: BorderRadius.circular(widget.radius + 3),
                 border: _focused
                     ? Border.all(
-                        color: Sk.of(context).accent,
-                        width: 2.5,
+                        color: Look.accent,
+                        width: 2,
                         strokeAlign: BorderSide.strokeAlignOutside)
                     : null,
               ),
@@ -102,74 +100,57 @@ class _SquashyState extends State<Squashy> {
   }
 }
 
-enum SkButtonKind { primary, plain, danger }
-
-class SkButton extends StatelessWidget {
-  const SkButton({
+class PillButton extends StatelessWidget {
+  const PillButton({
     super.key,
     required this.label,
     required this.onTap,
     this.icon,
-    this.kind = SkButtonKind.plain,
-    this.big = false,
+    this.primary = false,
     this.busy = false,
   });
 
   final String label;
   final VoidCallback? onTap;
   final IconData? icon;
-  final SkButtonKind kind;
-  final bool big;
+  final bool primary;
   final bool busy;
 
   @override
   Widget build(BuildContext context) {
-    final sk = Sk.of(context);
     final enabled = onTap != null && !busy;
-    final (fill, ink) = switch (kind) {
-      SkButtonKind.primary => (sk.deep, sk.onDeep),
-      SkButtonKind.plain => (sk.fill, sk.ink),
-      SkButtonKind.danger => (sk.fill, sk.accent),
-    };
-    return Squashy(
+    final ink = !enabled
+        ? Look.dim
+        : primary
+            ? Look.onPaper
+            : Look.ink;
+    return Pressable(
       onTap: enabled ? onTap : null,
+      radius: 24,
       child: Container(
-        constraints: BoxConstraints(minHeight: big ? 58 : 46, minWidth: 46),
-        padding: EdgeInsets.symmetric(horizontal: big ? 24 : 16, vertical: 8),
-        decoration: ShapeDecoration(
-          color: enabled ? fill : sk.track,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(Sk.radius),
-            side: BorderSide(
-              color: !enabled
-                  ? sk.track
-                  : kind == SkButtonKind.danger
-                      ? sk.accent
-                      : sk.ink,
-              width: Sk.border,
-            ),
-          ),
+        constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+        decoration: BoxDecoration(
+          color: primary && enabled ? Look.paper : const Color(0x24FFFFFF),
+          borderRadius: BorderRadius.circular(24),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (busy)
-              SizedBox.square(
-                dimension: 18,
-                child: CircularProgressIndicator(strokeWidth: 3, color: sk.line),
+              const SizedBox.square(
+                dimension: 16,
+                child: CircularProgressIndicator(strokeWidth: 2.2, color: Look.dim),
               )
             else if (icon != null)
-              Icon(icon, size: big ? 26 : 20, color: enabled ? ink : sk.dim),
-            if ((icon != null || busy) && label.isNotEmpty) const SizedBox(width: 8),
+              Icon(icon, size: 20, color: ink),
+            if (icon != null || busy) const SizedBox(width: 8),
             Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: (big ? sk.heading.copyWith(fontSize: 18) : sk.heading)
-                    .copyWith(color: enabled ? ink : sk.dim),
-              ),
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Look.heading.copyWith(color: ink)),
             ),
           ],
         ),
@@ -178,9 +159,9 @@ class SkButton extends StatelessWidget {
   }
 }
 
-/// A round button for transport controls.
-class SkIconButton extends StatelessWidget {
-  const SkIconButton({
+/// [primary] is the white one, of which a card has at most one.
+class RoundButton extends StatelessWidget {
+  const RoundButton({
     super.key,
     required this.icon,
     required this.label,
@@ -192,7 +173,7 @@ class SkIconButton extends StatelessWidget {
 
   final IconData icon;
 
-  /// Read out by screen readers and shown on hover.
+  /// What it does, for screen readers and the tooltip.
   final String label;
   final VoidCallback? onTap;
   final bool primary;
@@ -200,36 +181,70 @@ class SkIconButton extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return Tooltip(
-      message: label,
-      excludeFromSemantics: true,
-      child: Squashy(
-        onTap: onTap,
-        semanticLabel: label,
-        radius: size / 2,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: active ? sk.accent : (primary ? sk.deep : sk.fill),
-            border: Border.all(color: sk.ink, width: Sk.border),
-          ),
-          child: Icon(
-            icon,
-            size: size * 0.52,
-            color: active ? sk.page : (primary ? sk.onDeep : sk.ink),
+  Widget build(BuildContext context) => Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: Pressable(
+          onTap: onTap,
+          semanticLabel: label,
+          radius: size / 2,
+          give: 0.08,
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: primary ? Look.paper : const Color(0x00000000),
+              boxShadow: primary
+                  ? const [
+                      BoxShadow(
+                          color: Color(0x59000000), blurRadius: 16, offset: Offset(0, 6)),
+                    ]
+                  : null,
+            ),
+            child: Icon(
+              icon,
+              size: size * (primary ? 0.56 : 0.54),
+              color: active ? Look.accent : (primary ? Look.onPaper : Look.ink),
+            ),
           ),
         ),
-      ),
-    );
-  }
+      );
 }
 
-class SkToggle extends StatelessWidget {
-  const SkToggle({
+class GlassButton extends StatelessWidget {
+  const GlassButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.busy = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) => LiquidGlass(
+        radius: 24,
+        tint: const Color(0x4D3A4243),
+        frost: 2,
+        child: busy
+            ? const SizedBox.square(
+                dimension: 48,
+                child: Padding(
+                  padding: EdgeInsets.all(15),
+                  child: CircularProgressIndicator(strokeWidth: 2.2, color: Look.ink),
+                ),
+              )
+            : RoundButton(icon: icon, label: label, onTap: onTap),
+      );
+}
+
+class SwitchRow extends StatelessWidget {
+  const SwitchRow({
     super.key,
     required this.value,
     required this.onChanged,
@@ -243,28 +258,21 @@ class SkToggle extends StatelessWidget {
   final String? subtitle;
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return Squashy(
-      toggled: value,
-      onTap: onChanged == null
-          ? null
-          : () {
-              if (!value) {
-                FxLayer.of(context).ticks(context.anchor(0.97), direction: -0.7);
-              }
-              onChanged!(!value);
-            },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
+  Widget build(BuildContext context) => Pressable(
+        toggled: value,
+        give: 0.02,
+        onTap: onChanged == null ? null : () => onChanged!(!value),
         child: Row(
           children: [
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: sk.heading),
-                  if (subtitle != null) Text(subtitle!, style: sk.small),
+                  Text(title, style: Look.heading),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 2),
+                    Text(subtitle!, style: Look.small),
+                  ],
                 ],
               ),
             ),
@@ -272,137 +280,40 @@ class SkToggle extends StatelessWidget {
             SpringValue(
               target: value ? 1 : 0,
               stiffness: 420,
-              damping: 18,
-              builder: (context, x, _) => Container(
-                width: 56,
-                height: 32,
-                decoration: BoxDecoration(
-                  color: value ? sk.deep : sk.track,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: sk.ink, width: Sk.border),
-                ),
-                child: Align(
-                  alignment: Alignment((x * 2 - 1).clamp(-1.2, 1.2), 0),
-                  child: Padding(
-                    padding: const EdgeInsets.all(2),
-                    child: Container(
-                      width: 22 + (x - (value ? 1 : 0)).abs() * 8,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: Sk.light.fill,
-                        borderRadius: BorderRadius.circular(11),
-                        border: Border.all(color: Sk.light.ink, width: 2),
-                      ),
+              damping: 26,
+              builder: (context, x, _) {
+                final on = x.clamp(0.0, 1.0);
+                return Container(
+                  width: 52,
+                  height: 32,
+                  padding: const EdgeInsets.all(3),
+                  alignment: Alignment(on * 2 - 1, 0),
+                  decoration: BoxDecoration(
+                    color: Color.lerp(const Color(0x33FFFFFF), Look.accent, on),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Container(
+                    width: 26 + (on - (value ? 1 : 0)).abs() * 7,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: Look.paper,
+                      borderRadius: BorderRadius.circular(13),
+                      boxShadow: const [
+                        BoxShadow(
+                            color: Color(0x40000000), blurRadius: 5, offset: Offset(0, 2)),
+                      ],
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ],
         ),
-      ),
-    );
-  }
+      );
 }
 
-/// Pick one of a few. The pill springs to the choice.
-class SkSegmented<T> extends StatelessWidget {
-  const SkSegmented({
-    super.key,
-    required this.options,
-    required this.value,
-    required this.onChanged,
-    this.keyPrefix = 'segment',
-  });
-
-  final List<(T, String, IconData)> options;
-  final T value;
-  final ValueChanged<T>? onChanged;
-  final String keyPrefix;
-
-  @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    final index = math.max(0, options.indexWhere((o) => o.$1 == value));
-    return Container(
-      height: 52,
-      decoration: BoxDecoration(
-        color: sk.fill,
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: sk.ink, width: Sk.border),
-      ),
-      child: LayoutBuilder(builder: (context, box) {
-        final width = box.maxWidth / options.length;
-        return Stack(
-          clipBehavior: Clip.none,
-          children: [
-            SpringValue(
-              target: index.toDouble(),
-              stiffness: 380,
-              damping: 24,
-              builder: (context, x, _) => Positioned(
-                left: x * width + 3,
-                top: 3,
-                bottom: 3,
-                width: width - 6,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: sk.deep,
-                    borderRadius: BorderRadius.circular(23),
-                    border: Border.all(color: sk.ink, width: 2),
-                  ),
-                ),
-              ),
-            ),
-            Row(
-              children: [
-                for (final (option, label, icon) in options)
-                  Expanded(
-                    child: Squashy(
-                      key: Key('$keyPrefix-$option'),
-                      radius: 22,
-                      selected: option == value,
-                      onTap: onChanged == null || option == value
-                          ? null
-                          : () => onChanged!(option),
-                      child: SizedBox.expand(
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            if (width >= 112) ...[
-                              Icon(icon,
-                                  size: 18,
-                                  color: option == value ? sk.onDeep : sk.dim),
-                              const SizedBox(width: 6),
-                            ],
-                            Flexible(
-                              child: Text(
-                                label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: sk.body.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  color: option == value ? sk.onDeep : sk.dim,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        );
-      }),
-    );
-  }
-}
-
-/// Material's slider, for its keyboard and screen reader support, drawn our way.
-class SkSlider extends StatelessWidget {
-  const SkSlider({
+class VolumeSlider extends StatelessWidget {
+  const VolumeSlider({
     super.key,
     required this.value,
     required this.onChanged,
@@ -416,231 +327,212 @@ class SkSlider extends StatelessWidget {
   final String? label;
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return SliderTheme(
-      data: SliderThemeData(
-        trackHeight: 10,
-        activeTrackColor: sk.deep,
-        inactiveTrackColor: sk.track,
-        overlayShape: SliderComponentShape.noOverlay,
-        thumbShape: _Thumb(Sk.light.fill, sk.line),
-        valueIndicatorColor: sk.ink,
-        valueIndicatorTextStyle: sk.heading.copyWith(color: sk.fill),
-      ),
-      child: Slider(
-        value: value.clamp(0, max),
-        max: max,
-        label: label,
-        divisions: (max * 20).round(),
-        onChanged: onChanged,
-        semanticFormatterCallback: (v) => '${(v * 100).round()} percent',
-      ),
-    );
-  }
+  Widget build(BuildContext context) => SliderTheme(
+        data: SliderThemeData(
+          trackHeight: 4,
+          activeTrackColor: Look.ink,
+          inactiveTrackColor: const Color(0x33FFFFFF),
+          activeTickMarkColor: const Color(0x00000000),
+          inactiveTickMarkColor: const Color(0x00000000),
+          thumbColor: Look.paper,
+          overlayShape: SliderComponentShape.noOverlay,
+          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7, elevation: 2),
+          valueIndicatorColor: Look.raised,
+          valueIndicatorTextStyle: Look.small.copyWith(color: Look.ink),
+        ),
+        child: Slider(
+          value: value.clamp(0, max),
+          max: max,
+          label: label,
+          divisions: (max * 20).round(),
+          onChanged: onChanged,
+          semanticFormatterCallback: (v) => '${(v * 100).round()} percent',
+        ),
+      );
 }
 
-class _Thumb extends SliderComponentShape {
-  const _Thumb(this.fill, this.line);
-
-  final Color fill;
-  final Color line;
-
-  @override
-  Size getPreferredSize(bool isEnabled, bool isDiscrete) => const Size(26, 40);
-
-  @override
-  void paint(
-    PaintingContext context,
-    Offset center, {
-    required Animation<double> activationAnimation,
-    required Animation<double> enableAnimation,
-    required bool isDiscrete,
-    required TextPainter labelPainter,
-    required RenderBox parentBox,
-    required SliderThemeData sliderTheme,
-    required TextDirection textDirection,
-    required double value,
-    required double textScaleFactor,
-    required Size sizeWithOverflow,
-  }) {
-    final pressed = activationAnimation.value;
-    final oval = Rect.fromCenter(
-        center: center, width: 22 + pressed * 5, height: 22 - pressed * 3);
-    context.canvas
-      ..drawOval(oval, Paint()..color = fill)
-      ..drawOval(
-          oval,
-          Paint()
-            ..color = line
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 3);
-  }
-}
-
-/// Loudness as a row of blocks. The value is a linear peak or RMS, 0 to 1.
-class SkMeter extends StatelessWidget {
-  const SkMeter({super.key, required this.level, this.bars = 24, this.height = 18});
+/// The last few seconds of sound, newest on the right. Takes a reading each time it
+/// is rebuilt, which is once per poll.
+class Waveform extends StatefulWidget {
+  const Waveform({super.key, required this.level, this.height = 44, this.color = Look.ink});
 
   final double level;
-  final int bars;
   final double height;
+  final Color color;
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    final db = level <= 0 ? -60.0 : 20 * math.log(level) / math.ln10;
-    return ExcludeSemantics(
-      child: SpringValue(
-        target: ((db + 48) / 48).clamp(0, 1),
-        stiffness: 160,
-        damping: 18,
-        builder: (context, x, _) => CustomPaint(
-          size: Size(double.infinity, height),
-          painter: _MeterPainter(x, bars, sk),
-        ),
-      ),
-    );
-  }
+  State<Waveform> createState() => _WaveformState();
 }
 
-class _MeterPainter extends CustomPainter {
-  _MeterPainter(this.x, this.bars, this.sk);
+class _WaveformState extends State<Waveform> with SingleTickerProviderStateMixin {
+  static const _count = 160;
+  final _heard = List<double>.filled(_count, 0, growable: true);
+  late final _slide = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 250), value: 1);
 
-  final double x;
-  final int bars;
-  final Sk sk;
+  static double _loudness(double level) {
+    final db = level <= 0 ? -60.0 : 20 * math.log(level) / math.ln10;
+    return ((db + 42) / 42).clamp(0, 1);
+  }
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final step = size.width / bars;
-    for (var i = 0; i < bars; i++) {
-      final lit = x * bars > i + 0.2;
-      final height = lit ? size.height : size.height * 0.45;
-      final r = RRect.fromRectAndRadius(
-        Rect.fromLTWH(
-            i * step + 1.5, (size.height - height) / 2, step - 3, height),
-        const Radius.circular(3),
-      );
-      canvas.drawRRect(
-          r,
-          Paint()
-            ..color = !lit
-                ? sk.track
-                : i > bars * 0.88
-                    ? sk.accent
-                    : (i.isEven ? sk.deep : sk.shade));
+  void didUpdateWidget(Waveform old) {
+    super.didUpdateWidget(old);
+    _heard
+      ..removeAt(0)
+      ..add(_loudness(widget.level));
+    if (_heard.every((h) => h == 0) ||
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false)) {
+      _slide.value = 1;
+    } else {
+      _slide.forward(from: 0);
     }
   }
 
   @override
-  bool shouldRepaint(_MeterPainter old) => old.x != x || old.sk != sk;
-}
-
-enum SkCardTone { plain, tinted, alert }
-
-class SkCard extends StatelessWidget {
-  const SkCard({super.key, required this.child, this.tone = SkCardTone.plain});
-
-  final Widget child;
-  final SkCardTone tone;
+  void dispose() {
+    _slide.dispose();
+    super.dispose();
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18, right: 6),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: sk.fill,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: tone == SkCardTone.alert ? sk.accent : sk.ink,
-            width: Sk.border,
+  Widget build(BuildContext context) => ExcludeSemantics(
+        child: RepaintBoundary(
+          child: CustomPaint(
+            size: Size(double.infinity, widget.height),
+            painter: _WaveformPainter(_heard, _slide, widget.color),
           ),
-          boxShadow: [
-            BoxShadow(
-              color: switch (tone) {
-                SkCardTone.plain => sk.track,
-                SkCardTone.tinted => sk.shade,
-                SkCardTone.alert => sk.accent.withValues(alpha: 0.35),
-              },
-              offset: const Offset(6, 7),
-            ),
-          ],
         ),
-        child: Padding(padding: const EdgeInsets.all(18), child: child),
-      ),
-    );
-  }
+      );
 }
 
-/// The pairing code. The digits drop in one after another, and it reads as one
-/// number to a screen reader.
+class _WaveformPainter extends CustomPainter {
+  _WaveformPainter(this.heard, this.slide, this.color) : super(repaint: slide);
+
+  final List<double> heard;
+  final Animation<double> slide;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const step = 7.0, width = 3.0;
+    final shown = math.min(heard.length, (size.width / step).floor());
+    canvas.clipRect(Offset.zero & size);
+    for (var i = 0; i < shown; i++) {
+      final h = math.max(width, heard[heard.length - 1 - i] * size.height);
+      final x = size.width - width - (i - 1 + slide.value) * step;
+      final age = i / shown;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(x, (size.height - h) / 2, width, h),
+            const Radius.circular(width / 2)),
+        Paint()..color = color.withValues(alpha: 1 - age * 0.85),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WaveformPainter old) => true;
+}
+
+/// A raised surface, lit from above.
+class Panel extends StatelessWidget {
+  const Panel({
+    super.key,
+    required this.child,
+    this.color = Look.card,
+    this.padding = const EdgeInsets.all(18),
+  });
+
+  final Widget child;
+  final Color color;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: DecoratedBox(
+          decoration: raised(color),
+          child: Padding(padding: padding, child: child),
+        ),
+      );
+
+  static BoxDecoration raised(Color color, [double radius = 20]) => BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color.lerp(color, Look.paper, 0.05)!, color],
+          stops: const [0, 0.5],
+        ),
+        border: Border.all(color: Look.line),
+        boxShadow: const [
+          BoxShadow(color: Color(0x4D000000), blurRadius: 22, offset: Offset(0, 10)),
+        ],
+      );
+}
+
+/// The six digits to compare.
 class SasDigits extends StatelessWidget {
   const SasDigits(this.code, {super.key});
 
   final String code;
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return Semantics(
-      label: 'Code ${code.split('').join(' ')}',
-      excludeSemantics: true,
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (i, digit) in code.split('').indexed) ...[
-              if (i == 3) const SizedBox(width: 14),
-              SpringValue(
-                key: ValueKey('$code-$i'),
-                from: -i * 0.35,
-                target: 1,
-                stiffness: 240,
-                damping: 17,
-                builder: (context, y, child) => Transform.scale(
-                  scale: y.clamp(0.0, 1.3),
-                  child: child,
-                ),
-                child: Container(
-                  width: 46,
-                  height: 58,
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: sk.page,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: sk.line, width: Sk.border),
+  Widget build(BuildContext context) => Semantics(
+        label: 'Code ${code.split('').join(' ')}',
+        excludeSemantics: true,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (i, digit) in code.split('').indexed) ...[
+                if (i == 3) const SizedBox(width: 14),
+                SpringValue(
+                  key: ValueKey('$code-$i'),
+                  from: -i * 0.3,
+                  target: 1,
+                  stiffness: 220,
+                  damping: 22,
+                  builder: (context, y, child) => Transform.translate(
+                    offset: Offset(0, (1 - y.clamp(0.0, 1.2)) * 22),
+                    child: Opacity(opacity: y.clamp(0.0, 1.0), child: child),
                   ),
-                  child: Text(digit, style: sk.digits.copyWith(fontSize: 32)),
+                  child: Container(
+                    width: 48,
+                    height: 62,
+                    margin: const EdgeInsets.symmetric(horizontal: 3),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: const Color(0x24FFFFFF),
+                      borderRadius: BorderRadius.circular(Look.radius),
+                      border: Border.all(color: Look.line),
+                    ),
+                    child: Text(digit, style: Look.digits),
+                  ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
-      ),
-    );
-  }
+      );
 }
 
-/// Text worth copying. Tapping it copies.
-class CopyPill extends StatefulWidget {
-  const CopyPill(this.text, {super.key});
+/// Text that copies itself when tapped.
+class CopyText extends StatefulWidget {
+  const CopyText(this.text, {super.key});
 
   final String text;
 
   @override
-  State<CopyPill> createState() => _CopyPillState();
+  State<CopyText> createState() => _CopyTextState();
 }
 
-class _CopyPillState extends State<CopyPill> {
+class _CopyTextState extends State<CopyText> {
   bool _copied = false;
 
   Future<void> _copy() async {
-    FxLayer.of(context).ticks(context.anchor(0.92, 0.3));
     await Clipboard.setData(ClipboardData(text: widget.text));
     if (!mounted) return;
     setState(() => _copied = true);
@@ -649,93 +541,220 @@ class _CopyPillState extends State<CopyPill> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return Squashy(
-      onTap: _copy,
-      semanticLabel: 'Copy ${widget.text}',
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: sk.page,
-          borderRadius: BorderRadius.circular(Sk.radius),
-          border: Border.all(color: sk.line, width: Sk.border),
-        ),
+  Widget build(BuildContext context) => Pressable(
+        onTap: _copy,
+        semanticLabel: 'Copy ${widget.text}',
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(widget.text, style: sk.digits),
-              ),
+              child: Text(widget.text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Look.small.copyWith(color: Look.ink)),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 6),
             Icon(_copied ? Icons.check_rounded : Icons.copy_rounded,
-                size: 20, color: _copied ? sk.accent : sk.line),
+                size: 14, color: _copied ? Look.accent : Look.dim),
           ],
         ),
-      ),
-    );
-  }
+      );
 }
 
-class SkChip extends StatelessWidget {
-  const SkChip(this.label, {super.key, this.lit = false});
-
-  final String label;
-  final bool lit;
-
-  @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: lit ? sk.deep : sk.page,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: lit ? sk.ink : sk.track, width: 1.8),
-      ),
-      child: Text(
-        label,
-        style: sk.small.copyWith(
-          fontWeight: FontWeight.w800,
-          color: lit ? sk.onDeep : sk.dim,
-        ),
-      ),
-    );
-  }
-}
-
-/// Something the user has to know about, with an optional way out.
-class SkNote extends StatelessWidget {
-  const SkNote(this.text, {super.key, this.onDismiss});
+/// Something the user needs to know, with an optional way to put it away.
+class Note extends StatelessWidget {
+  const Note(this.text, {super.key, this.onDismiss});
 
   final String text;
   final VoidCallback? onDismiss;
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return Semantics(
-      liveRegion: true,
-      child: SkCard(
-        tone: SkCardTone.alert,
-        child: Row(
-          children: [
-            Icon(Icons.error_outline_rounded, color: sk.accent),
-            const SizedBox(width: 12),
-            Expanded(child: Text(text, style: sk.body)),
-            if (onDismiss != null)
-              SkIconButton(
-                icon: Icons.close_rounded,
-                label: 'Dismiss',
-                size: 36,
-                onTap: onDismiss,
+  Widget build(BuildContext context) => Semantics(
+        liveRegion: true,
+        child: Panel(
+          color: const Color(0xFF3A221C),
+          padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+          child: Row(
+            children: [
+              const Icon(Icons.error_outline_rounded, color: Look.warn),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(text, style: Look.body),
+                ),
               ),
+              if (onDismiss != null)
+                RoundButton(
+                    icon: Icons.close_rounded,
+                    label: 'Dismiss',
+                    size: 40,
+                    onTap: onDismiss),
+            ],
+          ),
+        ),
+      );
+}
+
+/// The coloured square that stands for a device, like the cover of a record.
+class DeviceTile extends StatelessWidget {
+  const DeviceTile(this.name, {super.key, required this.art, this.size = 52});
+
+  final String name;
+  final Art art;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        decoration: Panel.raised(Look.of(name), size * 0.22),
+        child: ArtImage(art, size: size),
+      );
+}
+
+class DeviceRow extends StatelessWidget {
+  const DeviceRow({
+    super.key,
+    required this.name,
+    required this.detail,
+    this.art = Art.laptop,
+    this.onTap,
+    this.trailing = const Icon(Icons.chevron_right_rounded, color: Look.dim),
+  });
+
+  final String name;
+  final String detail;
+  final Art art;
+  final VoidCallback? onTap;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) => Pressable(
+        onTap: onTap,
+        give: 0.02,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Row(
+            children: [
+              DeviceTile(name, art: art),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name,
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: Look.heading),
+                    const SizedBox(height: 2),
+                    Text(detail, style: Look.small),
+                  ],
+                ),
+              ),
+              trailing,
+            ],
+          ),
+        ),
+      );
+}
+
+/// A page: the wash of colour, what scrolls, and the glass that floats over it.
+class Stage extends StatelessWidget {
+  const Stage({
+    super.key,
+    required this.color,
+    required this.children,
+    this.leading,
+    this.actions = const [],
+    this.dock,
+    this.width = 620,
+    this.align,
+  });
+
+  final Color color;
+  final List<Widget> children;
+  final Widget? leading;
+  final List<Widget> actions;
+  final Widget? dock;
+  final double width;
+
+  /// Where short content sits when it does not fill the page. At the top if null.
+  final MainAxisAlignment? align;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        extendBody: true,
+        extendBodyBehindAppBar: true,
+        appBar: PreferredSize(
+          preferredSize: const Size.fromHeight(68),
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+              child: Row(
+                children: [
+                  ?leading,
+                  const Spacer(),
+                  for (final a in actions) ...[const SizedBox(width: 10), a],
+                ],
+              ),
+            ),
+          ),
+        ),
+        bottomNavigationBar: dock == null
+            ? null
+            : SafeArea(
+                minimum: const EdgeInsets.only(bottom: 14),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Center(
+                    heightFactor: 1,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 560),
+                      child: LiquidGlass(
+                        radius: 30,
+                        child: Padding(padding: const EdgeInsets.all(12), child: dock),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+        body: Stack(
+          children: [
+            Positioned.fill(child: Wash(color)),
+            Builder(builder: (context) {
+              final room = MediaQuery.paddingOf(context);
+              return LayoutBuilder(builder: (context, box) {
+                final side = math.max(20.0, (box.maxWidth - width) / 2);
+                final inset =
+                    EdgeInsets.fromLTRB(side, room.top + 8, side, room.bottom + 24);
+                return SingleChildScrollView(
+                  padding: inset,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                        minHeight: math.max(0, box.maxHeight - inset.vertical)),
+                    child: Column(
+                      mainAxisAlignment: align ?? MainAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: children,
+                    ),
+                  ),
+                );
+              });
+            }),
           ],
         ),
-      ),
-    );
-  }
+      );
+}
+
+/// Gives [builder] the effects, and where its own middle is once it is laid out.
+class FromHere extends StatelessWidget {
+  const FromHere({super.key, required this.builder});
+
+  final Widget Function(BuildContext context, FxController fx, Offset Function() at)
+      builder;
+
+  @override
+  Widget build(BuildContext context) => Builder(
+        builder: (context) => builder(context, FxLayer.of(context), context.anchor),
+      );
 }

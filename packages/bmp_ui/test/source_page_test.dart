@@ -88,12 +88,7 @@ Future<Harness> mount(
   addTearDown(h.source.dispose);
   before?.call(h);
   await tester.pumpWidget(MaterialApp(
-    home: Scaffold(
-      body: SingleChildScrollView(
-        child: SourcePage(
-            source: h.source, platform: h.phone, settings: h.settings),
-      ),
-    ),
+    home: SourcePage(source: h.source, platform: h.phone, settings: h.settings),
   ));
   await settle(tester);
   return h;
@@ -190,8 +185,8 @@ void main() {
     await settle(tester);
     expect(h.backend.calls, contains('pauseSource:true'));
     expect(h.phone.calls, contains('paused:true'));
-    expect(find.text('Resume'), findsOneWidget);
-    expect(find.text('paused'), findsOneWidget);
+    expect(find.byTooltip('Resume'), findsOneWidget);
+    expect(find.text('Paused'), findsOneWidget);
   });
 
   testWidgets('stop ends the sending and the screen capture', (tester) async {
@@ -221,16 +216,24 @@ void main() {
     expect(h.settings.hubs.single.fingerprint, 'DB94-0E0F-38ED-9B88');
   });
 
-  testWidgets('stats show what was sent, and drops when there are any',
+  testWidgets('sound that the network lost is said out loud', (tester) async {
+    await mount(tester, state: fakeSourceState());
+    expect(find.byKey(const Key('dropped')), findsNothing);
+    await mount(tester, state: fakeSourceState(droppedFrames: 9));
+    expect(find.textContaining('could not keep up for 90 ms'), findsOneWidget);
+  });
+
+  testWidgets('a device used before is one tap away when it is not found',
       (tester) async {
-    await mount(tester,
-        state: fakeSourceState(packets: 412, bytes: 77456, droppedFrames: 9));
-    expect(find.textContaining('412 packets'), findsOneWidget);
-    expect(find.textContaining('76 KB'), findsOneWidget);
-    expect(find.textContaining('opus'), findsOneWidget);
-    expect(find.textContaining('4 ms away'), findsOneWidget);
-    expect(find.textContaining('90 ms dropped'), findsOneWidget);
-    expect(find.textContaining('encode 75 µs/block'), findsOneWidget);
+    final h = await mount(tester, before: (h) {
+      h.backend.hubs = [];
+      h.settings.remember(
+          (name: 'Office PC', address: '10.0.0.7:48090', fingerprint: 'F00D'));
+    });
+    await tester.tap(find.byKey(const Key('known-10.0.0.7:48090')));
+    await settle(tester);
+    expect(h.backend.calls, contains('startSource:10.0.0.7:48090'));
+    expect(h.backend.lastSource!.expectFingerprint, 'F00D');
   });
 
   group('splitHub', () {

@@ -8,12 +8,15 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.security.SecureRandom
+import java.time.Duration
+import java.time.Instant
 
 /// Permissions, consent and the control channel. The audio itself lives in
 /// [CaptureService] and [HubService], which outlast this activity.
@@ -53,6 +56,34 @@ class MainActivity : FlutterActivity() {
 
     private var multicast: WifiManager.MulticastLock? = null
 
+    private var splashGone = false
+    private var waitingForSplash: MethodChannel.Result? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Without this the rings would be cut off half way on a fast phone.
+            splashScreen.setOnExitAnimationListener { view ->
+                val start = view.iconAnimationStart
+                val length = view.iconAnimationDuration
+                val left = if (start == null || length == null) 0
+                else Duration.between(Instant.now(), start.plus(length)).toMillis()
+                view.postDelayed({
+                    view.remove()
+                    splashEnded()
+                }, left.coerceIn(0, 1000))
+            }
+        } else {
+            splashGone = true
+        }
+        super.onCreate(savedInstanceState)
+    }
+
+    private fun splashEnded() {
+        splashGone = true
+        waitingForSplash?.success(null)
+        waitingForSplash = null
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         current = this
@@ -78,6 +109,7 @@ class MainActivity : FlutterActivity() {
             "name" -> result.success(deviceName())
             // Keys must not travel to another phone inside a backup.
             "directory" -> result.success(noBackupFilesDir.absolutePath)
+            "splash" -> if (splashGone) result.success(null) else waitingForSplash = result
             "capturing" -> result.success(CaptureService.running != null)
             "startCapture" -> startCapture(result)
             "stopCapture" -> {

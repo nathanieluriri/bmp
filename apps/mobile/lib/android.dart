@@ -85,6 +85,15 @@ class AndroidPlatform extends BmpPlatform {
   Future<void> scanning(bool on) => _channel.invokeMethod<void>('multicast', on);
 
   @override
+  Future<void> splashDone() async {
+    try {
+      await _channel.invokeMethod<void>('splash');
+    } on MissingPluginException {
+      // Nothing to wait for.
+    }
+  }
+
+  @override
   Future<void> hubStarted(String address) =>
       _channel.invokeMethod<void>('startHub', address);
 

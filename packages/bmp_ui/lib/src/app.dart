@@ -2,7 +2,7 @@
 // ignore_for_file: deprecated_member_use
 
 /// The whole app. Windows and Android both run this; what differs between them is
-/// the [BmpPlatform] they pass in and which side opens first.
+/// the [BmpPlatform] they pass in.
 library;
 
 import 'dart:async';
@@ -10,11 +10,14 @@ import 'dart:async';
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
 
-import 'controls.dart';
 import 'effects.dart';
+import 'glass.dart';
+import 'home_page.dart';
 import 'hub_page.dart';
+import 'intro.dart';
 import 'platform.dart';
 import 'settings.dart';
+import 'settings_page.dart';
 import 'source_page.dart';
 import 'theme.dart';
 
@@ -28,6 +31,7 @@ class BmpApp extends StatelessWidget {
     this.identity = '',
     this.findAddress,
     this.startupError,
+    this.intro = true,
   });
 
   final BmpBackend backend;
@@ -44,12 +48,14 @@ class BmpApp extends StatelessWidget {
   final Future<String> Function()? findAddress;
   final String? startupError;
 
+  /// Play the opening animation.
+  final bool intro;
+
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'BMP',
         debugShowCheckedModeBanner: false,
-        theme: Sk.theme(Brightness.light),
-        darkTheme: Sk.theme(Brightness.dark),
+        theme: Look.theme(),
         builder: (context, child) => FxLayer(child: child!),
         home: _Shell(app: this),
       );
@@ -64,13 +70,19 @@ class _Shell extends StatefulWidget {
   State<_Shell> createState() => _ShellState();
 }
 
+enum _Place { home, send, play }
+
 class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   late final BmpSettings _settings;
   late final HubController _hub;
   late final SourceController _source;
-  late bool _sending;
+  late _Place _place;
+  bool _ready = false;
+  late final bool _resumed;
+  KnownHub? _goTo;
   bool _wasSending = false;
   String _address = '';
+  late final Future<void> _splash = app.platform.splashDone();
 
   BmpApp get app => widget.app;
 
@@ -97,15 +109,21 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       storePath: _file('bmp-hubs.json'),
       loopback: !app.platform.isPhone,
     )..addListener(_onSource);
+    _hub.addListener(_follow);
     _hub.startPolling();
     _source.startPolling();
     if (!app.platform.isPhone && app.startupError == null) {
       _hub.refreshDevices();
     }
-    // Whatever is already running (a service that outlived the window) wins over
-    // the remembered side.
-    _sending = _source.started ||
-        !_hub.running && (_settings.sending ?? app.platform.isPhone);
+    // A service can outlive the window, and then this is a return, not a start.
+    _place = _source.started
+        ? _Place.send
+        : _hub.running
+            ? _Place.play
+            : _Place.home;
+    _resumed = _place != _Place.home;
+    _ready = true;
+    unawaited(loadGlass());
     unawaited(_findAddress());
   }
 
@@ -146,6 +164,18 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       unawaited(app.platform.stopCapture());
     }
     _wasSending = sending;
+    _follow();
+  }
+
+  /// Something can still be starting when the user goes back to the question.
+  void _follow() {
+    if (_ready && _place == _Place.home) {
+      if (_source.started) {
+        _go(_Place.send);
+      } else if (_hub.running) {
+        _go(_Place.play);
+      }
+    }
   }
 
   Future<void> _startHub() async {
@@ -163,77 +193,88 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
     }
   }
 
-  void _show(bool sending) {
-    setState(() => _sending = sending);
-    _settings
-      ..sending = sending
-      ..save();
+  void _go(_Place place, {KnownHub? to}) => setState(() {
+        _place = place;
+        _goTo = to;
+      });
+
+  void _play() {
+    _go(_Place.play);
+    if (app.startupError == null) {
+      unawaited(_startHub());
+    }
   }
+
+  void _openSettings() => Navigator.of(context).push(PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 240),
+        reverseTransitionDuration: const Duration(milliseconds: 200),
+        pageBuilder: (_, _, _) => SettingsPage(
+          hub: _hub,
+          source: _source,
+          platform: app.platform,
+          settings: _settings,
+        ),
+        transitionsBuilder: (_, a, _, child) => FadeTransition(opacity: a, child: child),
+      )).then((_) {
+        if (mounted) setState(() {});
+      });
+
+  Widget _page() => switch (_place) {
+        _Place.home => HomePage(
+            key: const ValueKey(_Place.home),
+            isPhone: app.platform.isPhone,
+            last: _settings.hubs.firstOrNull,
+            onLast: app.startupError != null
+                ? null
+                : () => _go(_Place.send, to: _settings.hubs.first),
+            onSend: () => _go(_Place.send),
+            onPlay: _play,
+            onSettings: _openSettings,
+            problem: app.startupError == null
+                ? null
+                : 'BMP could not load its audio engine: ${app.startupError}',
+          ),
+        _Place.send => SourcePage(
+            key: const ValueKey(_Place.send),
+            source: _source,
+            platform: app.platform,
+            settings: _settings,
+            beforeStart: _stopHub,
+            autoScan: app.startupError == null,
+            goTo: _goTo,
+            onBack: () => _go(_Place.home),
+            onSettings: _openSettings,
+          ),
+        _Place.play => HubPage(
+            key: const ValueKey(_Place.play),
+            hub: _hub,
+            localIp: _address,
+            isPhone: app.platform.isPhone,
+            onStart: _startHub,
+            onBack: () => _go(_Place.home),
+            onSettings: _openSettings,
+          ),
+      };
 
   @override
   Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1080),
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 16, 14, 24),
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 6, bottom: 18),
-                  child: Row(
-                    children: [
-                      Text('BMP', style: sk.title.copyWith(fontSize: 28)),
-                      const SizedBox(width: 18),
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 340),
-                            child: SkSegmented<bool>(
-                              keyPrefix: 'send',
-                              options: const [
-                                (false, 'Receive', Icons.speaker_rounded),
-                                (true, 'Send', Icons.cast_rounded),
-                              ],
-                              value: _sending,
-                              onChanged: _show,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (app.startupError != null)
-                  SkNote('BMP could not load its audio engine: ${app.startupError}',
-                      key: const Key('startup-error')),
-                if (_sending)
-                  SourcePage(
-                    source: _source,
-                    platform: app.platform,
-                    settings: _settings,
-                    beforeStart: _stopHub,
-                    autoScan: app.startupError == null,
-                  )
-                else
-                  HubPage(
-                    hub: _hub,
-                    localIp: _address,
-                    isPhone: app.platform.isPhone,
-                    onStart: _startHub,
-                    onChanged: () => _settings
-                      ..bufferMs = _hub.bufferMs
-                      ..device = _hub.preferredDevice
-                      ..save(),
-                  ),
-              ],
-            ),
-          ),
-        ),
+    final page = ListenableBuilder(
+      listenable: Listenable.merge([_hub, _source]),
+      // While sound is moving, Back leaves the app and the sound keeps going.
+      builder: (context, child) => PopScope(
+        canPop: _place == _Place.home || _source.started || _hub.running,
+        onPopInvokedWithResult: (popped, _) {
+          if (!popped) _go(_Place.home);
+        },
+        child: child!,
+      ),
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 240),
+        child: _page(),
       ),
     );
+    return app.intro && !_resumed
+        ? Intro(ready: _splash, child: page)
+        : page;
   }
 }

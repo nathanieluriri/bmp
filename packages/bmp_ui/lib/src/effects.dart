@@ -9,12 +9,25 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import 'motion.dart';
-import 'theme.dart';
 import 'words.dart';
 
 const double _tau = math.pi * 2;
 
-typedef _Draw = void Function(Canvas canvas, Sk sk, double k, double t);
+/// Flat tones and an outline, which is what makes the effects look drawn.
+class FxInk {
+  const FxInk._();
+
+  static const dark = FxInk._();
+
+  Color get fill => const Color(0xFFFFFFFF);
+  Color get shade => const Color(0xFF7FE3DD);
+  Color get deep => const Color(0xFF128C88);
+  Color get line => const Color(0xFF07211F);
+  Color get ink => const Color(0xFF07211F);
+  Color get spark => const Color(0xFFFFC94D);
+}
+
+typedef _Draw = void Function(Canvas canvas, FxInk sk, double k, double t);
 
 class _Live {
   _Live(this.life, this.draw);
@@ -54,7 +67,7 @@ class FxController extends ChangeNotifier {
     _live.removeWhere((e) => e.age >= e.life);
   }
 
-  void _paint(Canvas canvas, Sk sk) {
+  void _paint(Canvas canvas, FxInk sk) {
     for (final e in _live) {
       canvas.save();
       e.draw(canvas, sk, e.age / e.life, e.age);
@@ -101,7 +114,7 @@ class FxController extends ChangeNotifier {
         needles.addPolygon(
             [on(a - width, start), on(a, end), on(a + width, start)], true);
       }
-      canvas.drawPath(needles, Paint()..color = sk.accent);
+      canvas.drawPath(needles, Paint()..color = sk.spark);
       for (final (shape, color) in [
         (star(r * 1.16, 0.19, hollow), sk.shade),
         (star(r * 0.84, 0, hollow), sk.fill),
@@ -239,11 +252,11 @@ class FxController extends ChangeNotifier {
         final half = 0.07 + 2.2 / (r1 + 8);
         strokes.addPolygon([on(a, r0), on(a - half, r1), on(a + half, r1)], true);
       }
-      canvas.drawPath(strokes, Paint()..color = sk.accent);
+      canvas.drawPath(strokes, Paint()..color = sk.spark);
     });
   }
 
-  /// A brush-lettered sound effect.
+  /// A lettered sound effect.
   void word((double, String) lettering, Offset at, {double width = 120}) {
     final path = _parse(lettering.$2);
     final scale = Spring(0.2, stiffness: 520, damping: 17)..to = 1;
@@ -260,20 +273,20 @@ class FxController extends ChangeNotifier {
         ..rotate(-0.12 + math.sin(t * 6) * 0.03)
         ..scale(s)
         ..translate(-260, -lettering.$1 / 2);
-      canvas.drawPath(path, _stroke(sk.fill, 40)..strokeJoin = StrokeJoin.round);
-      canvas.drawPath(path, Paint()..color = sk.ink);
+      canvas.drawPath(path, _stroke(sk.ink, 44));
+      canvas.drawPath(path, Paint()..color = sk.spark);
     });
   }
 
   void snap(Offset at) {
     burst(at, radius: 52);
     shards(at);
-    word(snapWord, at - const Offset(0, 76));
+    word(snapWord, at - const Offset(0, 84), width: 190);
   }
 
   void pop(Offset at) {
     burst(at);
-    word(popWord, at - const Offset(0, 64), width: 96);
+    word(popWord, at - const Offset(0, 74), width: 120);
   }
 }
 
@@ -386,7 +399,7 @@ class _FxLayerState extends State<FxLayer> with SingleTickerProviderStateMixin {
             widget.child,
             IgnorePointer(
               child: RepaintBoundary(
-                child: CustomPaint(painter: _FxPainter(_fx, Sk.of(context), _frame)),
+                child: CustomPaint(painter: _FxPainter(_fx, FxInk.dark, _frame)),
               ),
             ),
           ],
@@ -407,7 +420,7 @@ class _FxPainter extends CustomPainter {
   _FxPainter(this.fx, this.sk, Listenable frame) : super(repaint: frame);
 
   final FxController fx;
-  final Sk sk;
+  final FxInk sk;
 
   @override
   void paint(Canvas canvas, Size size) => fx._paint(canvas, sk);

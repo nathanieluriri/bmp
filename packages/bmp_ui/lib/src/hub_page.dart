@@ -11,16 +11,11 @@ library;
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
 
+import 'art.dart';
 import 'controls.dart';
 import 'effects.dart';
+import 'glass.dart';
 import 'theme.dart';
-
-/// Buffer sizes worth offering, with what each one costs.
-const bufferPresets = [
-  (40, 'Instant', Icons.bolt_rounded, 'For video and games on good Wi-Fi.'),
-  (80, 'Balanced', Icons.balance_rounded, 'For most homes.'),
-  (250, 'Rock solid', Icons.shield_rounded, 'For music on crowded Wi-Fi.'),
-];
 
 class HubPage extends StatelessWidget {
   const HubPage({
@@ -29,7 +24,8 @@ class HubPage extends StatelessWidget {
     this.localIp = '',
     this.isPhone = false,
     this.onStart,
-    this.onChanged,
+    this.onBack,
+    this.onSettings,
   });
 
   final HubController hub;
@@ -38,405 +34,393 @@ class HubPage extends StatelessWidget {
 
   /// Starting goes through the shell, which stops sending first.
   final Future<void> Function()? onStart;
-
-  /// A setting on the controller changed and should be remembered.
-  final VoidCallback? onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: hub,
-      builder: (context, _) {
-        final state = hub.state;
-        final running = hub.running;
-        final controls = [
-          _HubCard(page: this, state: state),
-          _SettingsCard(page: this, state: state),
-        ];
-        final devices = [
-          for (final p in hub.pending)
-            _PendingCard(key: ValueKey('ask-${p.deviceId}'), hub: hub, peer: p),
-          for (final p in hub.peers)
-            if (p.accepted)
-              _PeerCard(key: ValueKey('row-${p.deviceId}'), hub: hub, peer: p)
-            else if (!hub.pending.any((q) => q.deviceId == p.deviceId))
-              _WaitingCard(peer: p),
-          if (hub.peers.isEmpty && hub.pending.isEmpty && running)
-            const _HowTo(key: Key('empty')),
-          if (running) _StatsCard(state: state!),
-        ];
-        return LayoutBuilder(builder: (context, box) {
-          if (box.maxWidth < 900) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              // A waiting pairing belongs above everything else.
-              children: hub.pending.isEmpty
-                  ? [...controls, ...devices]
-                  : [...devices, ...controls],
-            );
-          }
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: controls,
-                ),
-              ),
-              const SizedBox(width: 18),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: devices,
-                ),
-              ),
-            ],
-          );
-        });
-      },
-    );
-  }
-}
-
-class _HubCard extends StatelessWidget {
-  const _HubCard({required this.page, required this.state});
-
-  final HubPage page;
-  final HubStateDto? state;
+  final VoidCallback? onBack;
+  final VoidCallback? onSettings;
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    final hub = page.hub;
-    final running = hub.running;
-    final here = page.isPhone ? 'this phone' : 'this PC';
-    return SkCard(
-      tone: running ? SkCardTone.tinted : SkCardTone.plain,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(running ? 'Ready to play' : 'Play here', style: sk.title),
-          const SizedBox(height: 4),
-          Text(hub.hint, key: const Key('hint'), style: sk.body),
-          const SizedBox(height: 16),
-          if (running) ...[
-            Text('Pick $here on the other device, or type:', style: sk.small),
-            const SizedBox(height: 6),
-            page.localIp.isEmpty
-                ? Text('Not on a network yet. Connect to Wi-Fi.',
-                    key: const Key('listen-address'), style: sk.heading)
-                : CopyPill('${page.localIp}:${state!.port}',
-                    key: const Key('listen-address')),
-            const SizedBox(height: 16),
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: hub,
+        builder: (context, _) => Stack(
+          children: [
+            Positioned.fill(
+              child: ExcludeFocus(
+                excluding: hub.pending.isNotEmpty,
+                child: hub.running ? _running() : _stopped(),
+              ),
+            ),
+            if (hub.pending.isNotEmpty)
+              Positioned.fill(
+                child: _Ask(
+                  key: ValueKey(hub.pending.first.deviceId),
+                  hub: hub,
+                  peer: hub.pending.first,
+                ),
+              ),
           ],
-          Builder(
-            builder: (context) => SkButton(
+        ),
+      );
+
+  String get _here => isPhone ? 'this phone' : 'this PC';
+
+  Widget _settingsButton() => GlassButton(
+        key: const Key('settings'),
+        icon: Icons.settings_rounded,
+        label: 'Settings',
+        onTap: onSettings,
+      );
+
+  Widget _stopped() => Stage(
+        color: Look.ember,
+        align: MainAxisAlignment.center,
+        leading: onBack == null
+            ? null
+            : GlassButton(
+                key: const Key('back'),
+                icon: Icons.arrow_back_rounded,
+                label: 'Back',
+                onTap: onBack,
+              ),
+        actions: [_settingsButton()],
+        children: [
+          Center(
+            child: Floating(
+                moving: hub.busy, child: ArtImage(Art.device(isPhone), size: 280)),
+          ),
+          Text('Play on $_here', textAlign: TextAlign.center, style: Look.display),
+          const SizedBox(height: 10),
+          if (hub.error case final error?)
+            Note(error, key: const Key('hub-error'))
+          else
+            Text('Other devices on your Wi-Fi can then send their sound here.',
+                textAlign: TextAlign.center,
+                style: Look.body.copyWith(color: Look.dim)),
+          const SizedBox(height: 24),
+          Center(
+            child: PillButton(
               key: const Key('start-stop'),
-              label: running ? 'Stop' : 'Start listening',
-              icon: running ? Icons.stop_rounded : Icons.speaker_rounded,
-              kind: running ? SkButtonKind.plain : SkButtonKind.primary,
-              big: true,
+              label: 'Start',
+              primary: true,
+              busy: hub.busy,
+              onTap: () => (onStart ?? hub.start)(),
+            ),
+          ),
+        ],
+      );
+
+  Widget _running() {
+    final state = hub.state!;
+    final playing = hub.peers.where(_sounding).toList();
+    final joined = hub.peers.where((p) => p.accepted).toList();
+    return Stage(
+      color: joined.isEmpty
+          ? Look.ember
+          : Look.of((playing.isEmpty ? joined : playing).first.name),
+      width: joined.length > 1 ? 920 : 620,
+      align: hub.peers.isEmpty ? MainAxisAlignment.center : null,
+      actions: [_settingsButton()],
+      dock: Row(
+        children: [
+          DeviceTile('', art: Art.device(isPhone), size: 48),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('${_here[0].toUpperCase()}${_here.substring(1)}',
+                    style: Look.heading),
+                const SizedBox(height: 2),
+                localIp.isEmpty
+                    ? Text('Not on Wi-Fi yet',
+                        key: const Key('listen-address'),
+                        style: Look.small.copyWith(color: Look.warn))
+                    : CopyText('$localIp:${state.port}',
+                        key: const Key('listen-address')),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          FromHere(
+            builder: (context, fx, at) => PillButton(
+              key: const Key('start-stop'),
+              label: 'Stop',
               busy: hub.busy,
               onTap: () async {
-                final fx = FxLayer.of(context);
-                final at = context.anchor();
-                if (running) {
-                  fx.puff(at);
-                  await hub.stop();
-                } else {
-                  await (page.onStart ?? hub.start)();
-                  if (hub.running) fx.pop(at);
-                }
+                fx.puff(at());
+                await hub.stop();
+                if (!hub.running) onBack?.call();
               },
             ),
           ),
-          if (running && !state!.hasBackend) ...[
-            const SizedBox(height: 12),
-            Text('No usable audio endpoint. Connect headphones and look again.',
-                style: sk.body.copyWith(color: sk.accent)),
-          ],
-          if (running && state!.outdated > BigInt.zero) ...[
-            const SizedBox(height: 12),
-            Text('A device with an older BMP tried to connect. Update it to use it.',
-                style: sk.body.copyWith(color: sk.accent)),
-          ],
         ],
       ),
+      children: [
+        if (!state.hasBackend)
+          Note(isPhone
+              ? 'Nothing to play through. Turn the volume up or connect headphones.'
+              : 'Nothing to play through. Connect speakers or headphones, then pick '
+                  'them in Settings.',
+              key: const Key('no-output')),
+        if (hub.error case final error?) Note(error, key: const Key('hub-error')),
+        if (state.outdated > BigInt.zero)
+          const Note('A device with an older BMP tried to connect. Update it to use it.'),
+        if (hub.peers.isEmpty)
+          _Waiting(isPhone: isPhone, here: hub.name)
+        else ...[
+          const SizedBox(height: 16),
+          Text(playing.isEmpty ? 'Connected' : 'Playing now', style: Look.display),
+          const SizedBox(height: 6),
+          Text(
+            playing.isEmpty
+                ? 'Play something on the other device.'
+                : 'Through ${state.engine.device}',
+            key: const Key('hint'),
+            style: Look.body.copyWith(color: Look.dim),
+          ),
+          const SizedBox(height: 20),
+          LayoutBuilder(builder: (context, box) {
+            final two = box.maxWidth >= 720 && hub.peers.length > 1;
+            return Wrap(
+              spacing: 16,
+              children: [
+                for (final p in hub.peers)
+                  if (!hub.pending.any((q) => q.deviceId == p.deviceId))
+                    SizedBox(
+                      key: ValueKey('row-${p.deviceId}'),
+                      width: two ? (box.maxWidth - 16) / 2 : box.maxWidth,
+                      child: _PeerCard(hub: hub, peer: p),
+                    ),
+              ],
+            );
+          }),
+        ],
+      ],
     );
   }
 }
 
-class _SettingsCard extends StatelessWidget {
-  const _SettingsCard({required this.page, required this.state});
+bool _sounding(PeerDto p) =>
+    p.accepted && !p.stale && p.streaming && !p.held && !p.muted && !p.paused;
 
-  final HubPage page;
-  final HubStateDto? state;
+String _status(PeerDto p) => switch (peerStatus(p)) {
+      'awaiting approval' => 'Waiting to be allowed',
+      'silent' => 'Not answering',
+      'paused here' => 'Paused',
+      'muted' => 'Muted',
+      'nothing playing' => 'Nothing playing',
+      'streaming' => 'Playing',
+      _ => 'Connected',
+    };
+
+class _Waiting extends StatelessWidget {
+  const _Waiting({required this.isPhone, required this.here});
+
+  final bool isPhone;
+  final String here;
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    final hub = page.hub;
-    final preset = bufferPresets.firstWhere((p) => p.$1 == hub.bufferMs,
-        orElse: () => bufferPresets[1]);
-    return SkCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget build(BuildContext context) => Column(
+        key: const Key('empty'),
         children: [
-          Text('Delay', style: sk.heading),
-          const SizedBox(height: 8),
-          SkSegmented<int>(
-            keyPrefix: 'buffer',
-            options: [for (final p in bufferPresets) (p.$1, p.$2, p.$3)],
-            value: preset.$1,
-            onChanged: hub.busy
-                ? null
-                : (ms) {
-                    hub.setBufferMs(ms);
-                    page.onChanged?.call();
-                  },
-          ),
-          const SizedBox(height: 8),
+          Floating(child: ArtImage(Art.device(isPhone), size: 280)),
+          Text('Ready to play', textAlign: TextAlign.center, style: Look.display),
+          const SizedBox(height: 10),
           Text(
-            '${preset.$4} About ${preset.$1} ms, more when the Wi-Fi needs it.',
-            style: sk.small,
+            'On the other device, open BMP, choose "On another device" and pick $here.',
+            key: const Key('hint'),
+            textAlign: TextAlign.center,
+            style: Look.body.copyWith(color: Look.dim),
           ),
-          if (!page.isPhone) ...[
-            const SizedBox(height: 18),
-            Text('Play through', style: sk.heading),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    decoration: BoxDecoration(
-                      color: sk.page,
-                      borderRadius: BorderRadius.circular(Sk.radius),
-                      border: Border.all(color: sk.line, width: Sk.border),
-                    ),
-                    child: DropdownButton<String>(
-                      key: const Key('device-dropdown'),
-                      isExpanded: true,
-                      underline: const SizedBox(),
-                      dropdownColor: sk.fill,
-                      style: Theme.of(context).textTheme.bodyMedium!.merge(sk.body),
-                      value: hub.preferredDevice,
-                      items: _items(hub),
-                      onChanged: hub.busy
-                          ? null
-                          : (name) {
-                              hub.setDevice(name ?? '');
-                              page.onChanged?.call();
-                            },
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                SkIconButton(
-                  key: const Key('refresh-devices'),
-                  icon: Icons.refresh_rounded,
-                  label: 'Look for outputs again',
-                  onTap: hub.refreshDevices,
-                ),
-              ],
-            ),
-          ],
         ],
-      ),
-    );
-  }
-
-  /// The dropdown must contain an item for whatever it shows, including an output
-  /// remembered from last time that is switched off right now.
-  List<DropdownMenuItem<String>> _items(HubController hub) {
-    DropdownMenuItem<String> item(String value, String text) => DropdownMenuItem(
-        value: value,
-        child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis));
-    final wanted = hub.preferredDevice;
-    return [
-      item('', 'Whatever Windows uses'),
-      for (final d in hub.devices) item(d.name, deviceLabel(d)),
-      if (wanted.isNotEmpty && !hub.devices.any((d) => d.name == wanted))
-        item(wanted, '$wanted (not connected)'),
-    ];
-  }
+      );
 }
 
-/// A pairing waiting for a human, with the code to compare.
-class _PendingCard extends StatelessWidget {
-  const _PendingCard({super.key, required this.hub, required this.peer});
+/// A device that wants in, over everything else until someone decides.
+class _Ask extends StatelessWidget {
+  const _Ask({super.key, required this.hub, required this.peer});
 
   final HubController hub;
   final PendingDto peer;
 
   @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return SkCard(
-      key: Key('pending-${peer.deviceId}'),
-      tone: SkCardTone.alert,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('${peer.name} wants to play here', style: sk.title),
-          const SizedBox(height: 4),
-          Text('Allow it only if its screen shows this code:', style: sk.body),
-          const SizedBox(height: 14),
-          SasDigits(peer.sas, key: Key('sas-${peer.deviceId}')),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Builder(
-                builder: (context) => SkButton(
-                  key: Key('allow-${peer.deviceId}'),
-                  label: 'Allow',
-                  icon: Icons.check_rounded,
-                  kind: SkButtonKind.primary,
-                  onTap: () {
-                    FxLayer.of(context).snap(context.anchor());
-                    hub.approve(peer.deviceId);
-                  },
+  Widget build(BuildContext context) => ColoredBox(
+        color: const Color(0x8C000000),
+        child: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 440),
+                child: LiquidGlass(
+                  key: Key('pending-${peer.deviceId}'),
+                  radius: 34,
+                  frost: 15,
+                  tint: const Color(0x99282E2F),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 26, 22, 22),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const ArtImage(Art.rings, size: 92),
+                          const SizedBox(height: 10),
+                          Text('Let ${peer.name} play here?',
+                              textAlign: TextAlign.center, style: Look.title),
+                          const SizedBox(height: 8),
+                          Text('Allow it only if its screen shows the same numbers.',
+                              textAlign: TextAlign.center,
+                              style: Look.body
+                                  .copyWith(color: const Color(0xD9FFFFFF))),
+                          const SizedBox(height: 20),
+                          SasDigits(peer.sas, key: Key('sas-${peer.deviceId}')),
+                          const SizedBox(height: 24),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: PillButton(
+                                  key: Key('deny-${peer.deviceId}'),
+                                  label: 'Don\'t allow',
+                                  onTap: () => hub.deny(peer.deviceId),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: PillButton(
+                                  key: Key('allow-${peer.deviceId}'),
+                                  label: 'Allow',
+                                  primary: true,
+                                  onTap: () {
+                                    final size = MediaQuery.sizeOf(context);
+                                    FxLayer.of(context).snap(
+                                        Offset(size.width / 2, size.height * 0.42));
+                                    hub.approve(peer.deviceId);
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(width: 12),
-              Builder(
-                builder: (context) => SkButton(
-                  key: Key('deny-${peer.deviceId}'),
-                  label: 'Deny',
-                  icon: Icons.close_rounded,
-                  onTap: () {
-                    FxLayer.of(context).puff(context.anchor());
-                    hub.deny(peer.deviceId);
-                  },
-                ),
-              ),
-            ],
+            ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _WaitingCard extends StatelessWidget {
-  const _WaitingCard({required this.peer});
-
-  final PeerDto peer;
-
-  @override
-  Widget build(BuildContext context) => SkCard(
-        child: Row(
-          children: [
-            Expanded(child: Text(peer.name, style: Sk.of(context).heading)),
-            SkChip(peerStatus(peer)),
-          ],
         ),
       );
 }
 
 /// One device: what it is doing, and everything that can be done about it.
 class _PeerCard extends StatelessWidget {
-  const _PeerCard({super.key, required this.hub, required this.peer});
+  const _PeerCard({required this.hub, required this.peer});
 
   final HubController hub;
   final PeerDto peer;
 
   @override
   Widget build(BuildContext context) {
-    final sk = Sk.of(context);
     final id = peer.deviceId;
-    final sounding = peer.streaming && !peer.held && !peer.muted && !peer.paused;
-    return SkCard(
-      tone: sounding ? SkCardTone.tinted : SkCardTone.plain,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    final sounding = _sounding(peer);
+    final link = linkQuality(peer);
+    final header = Row(
+      children: [
+        DeviceTile(peer.name, art: Art.device(peer.platform != 'windows'), size: 56),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                peer.platform == 'windows'
-                    ? Icons.computer_rounded
-                    : Icons.phone_android_rounded,
-                color: sk.line,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(peer.name,
-                    key: Key('peer-$id'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: sk.heading.copyWith(fontSize: 18)),
-              ),
-              SkChip(peerStatus(peer), lit: sounding),
-              PopupMenuButton<String>(
-                key: Key('menu-$id'),
-                tooltip: 'More',
-                icon: Icon(Icons.more_vert_rounded, color: sk.ink),
-                onSelected: (v) => switch (v) {
-                  'kick' => hub.kick(id),
-                  _ => hub.forget(id),
-                },
-                itemBuilder: (context) => const [
-                  PopupMenuItem(value: 'kick', child: Text('Disconnect')),
-                  PopupMenuItem(value: 'forget', child: Text('Forget this device')),
-                ],
+              Text(peer.name,
+                  key: Key('peer-$id'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Look.heading.copyWith(fontSize: 18)),
+              const SizedBox(height: 2),
+              Text(
+                sounding && link != 'measuring' ? '${_status(peer)} · $link' : _status(peer),
+                key: Key('status-$id'),
+                style: Look.small.copyWith(color: sounding ? Look.accent : Look.dim),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          SkMeter(level: sounding ? peer.level : 0),
+        ),
+        if (peer.accepted)
+          PopupMenuButton<String>(
+            key: Key('menu-$id'),
+            tooltip: 'More',
+            icon: const Icon(Icons.more_vert_rounded, color: Look.dim),
+            onSelected: (v) => v == 'kick' ? hub.kick(id) : hub.forget(id),
+            itemBuilder: (context) => const [
+              PopupMenuItem(value: 'kick', child: Text('Disconnect')),
+              PopupMenuItem(value: 'forget', child: Text('Forget this device')),
+            ],
+          ),
+      ],
+    );
+    if (!peer.accepted) {
+      return Panel(child: header);
+    }
+    return Panel(
+      padding: const EdgeInsets.fromLTRB(18, 16, 10, 14),
+      child: Column(
+        children: [
+          header,
           const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Waveform(level: sounding ? peer.level : 0, height: 36),
+          ),
+          const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              SkIconButton(
+              RoundButton(
                 key: Key('previous-$id'),
                 icon: Icons.skip_previous_rounded,
                 label: 'Previous track on ${peer.name}',
+                size: 56,
                 onTap: () => hub.skip(id, forward: false),
               ),
-              const SizedBox(width: 14),
-              Builder(
-                builder: (context) => SkIconButton(
+              const SizedBox(width: 16),
+              FromHere(
+                builder: (context, fx, at) => RoundButton(
                   key: Key('hold-$id'),
                   icon: peer.held ? Icons.play_arrow_rounded : Icons.pause_rounded,
                   label: peer.held ? 'Resume ${peer.name}' : 'Pause ${peer.name}',
                   primary: true,
-                  size: 64,
+                  size: 60,
                   onTap: () {
-                    final fx = FxLayer.of(context);
-                    peer.held
-                        ? fx.shards(context.anchor(), count: 5)
-                        : fx.puff(context.anchor());
+                    peer.held ? fx.shards(at(), count: 5) : fx.puff(at());
                     hub.setHeld(id, !peer.held);
                   },
                 ),
               ),
-              const SizedBox(width: 14),
-              SkIconButton(
+              const SizedBox(width: 16),
+              RoundButton(
                 key: Key('next-$id'),
                 icon: Icons.skip_next_rounded,
                 label: 'Next track on ${peer.name}',
+                size: 56,
                 onTap: () => hub.skip(id, forward: true),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
           Row(
             children: [
-              SkIconButton(
+              RoundButton(
                 key: Key('mute-$id'),
-                icon: peer.muted
-                    ? Icons.volume_off_rounded
-                    : Icons.volume_up_rounded,
+                icon:
+                    peer.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
                 label: peer.muted ? 'Unmute ${peer.name}' : 'Mute ${peer.name}',
                 active: peer.muted,
-                size: 40,
+                size: 42,
                 onTap: () => hub.setMuted(id, !peer.muted),
               ),
               Expanded(
-                child: SkSlider(
+                child: VolumeSlider(
                   key: Key('gain-$id'),
                   value: clampGain(peer.gain),
                   max: 2,
@@ -447,76 +431,11 @@ class _PeerCard extends StatelessWidget {
               SizedBox(
                 width: 46,
                 child: Text('${(peer.gain * 100).round()}%',
-                    textAlign: TextAlign.end, style: sk.small),
+                    textAlign: TextAlign.end, style: Look.small),
               ),
+              const SizedBox(width: 8),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            '${linkQuality(peer)} · ${peer.bufferDepthMs} ms buffered · '
-            '${formatStreamingBitrate(peer.byteCount, peer.frameCount)} ${peer.codec}',
-            style: sk.small,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _HowTo extends StatelessWidget {
-  const _HowTo({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    return SkCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Nobody here yet', style: sk.heading),
-          const SizedBox(height: 6),
-          Text(
-            'Open BMP on another device on the same Wi-Fi, choose Send, and pick '
-            'this one.',
-            style: sk.body,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Numbers for when something sounds wrong.
-class _StatsCard extends StatelessWidget {
-  const _StatsCard({required this.state});
-
-  final HubStateDto state;
-
-  @override
-  Widget build(BuildContext context) {
-    final sk = Sk.of(context);
-    final e = state.engine;
-    final lost = state.peers.fold(0, (n, p) => n + p.lostCount);
-    final repaired = state.peers.fold(0, (n, p) => n + p.recoveredCount);
-    final lines = [
-      '${state.packetCount} packets · ${formatBytes(state.byteCount)}',
-      '$repaired repaired · $lost lost · ${state.authFailureCount} rejected',
-      '${e.device} · ${e.sampleRate} Hz · ${e.outputMs.toStringAsFixed(0)} ms output',
-      '${e.underrunCount} dropouts · ${e.clippedBlockCount} clipped · '
-          '${e.sourceCount} mixed source(s)',
-      'This hub is ${state.fingerprint}',
-      if (state.recording)
-        'Recording to ${state.recordPath} (${formatMs(state.recordedDurationMs)})',
-      if (state.trusted.isNotEmpty) 'Paired before: ${state.trusted.join(', ')}',
-    ];
-    return SkCard(
-      child: Column(
-        key: const Key('stats'),
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Under the hood', style: sk.heading),
-          const SizedBox(height: 6),
-          for (final l in lines) Text(l, style: sk.small),
         ],
       ),
     );

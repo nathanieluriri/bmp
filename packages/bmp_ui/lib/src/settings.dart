@@ -14,7 +14,6 @@ class BmpSettings {
     }
     try {
       final json = jsonDecode(File(path).readAsStringSync()) as Map<String, dynamic>;
-      sending = json['sending'] as bool? ?? sending;
       bufferMs = json['bufferMs'] as int? ?? bufferMs;
       device = json['device'] as String? ?? device;
       quiet = json['quiet'] as bool? ?? quiet;
@@ -33,8 +32,6 @@ class BmpSettings {
 
   final String path;
 
-  /// Which of the two screens was open.
-  bool? sending;
   int bufferMs = 80;
   String device = '';
   bool quiet = false;
@@ -64,7 +61,6 @@ class BmpSettings {
     }
     try {
       File(path).writeAsStringSync(jsonEncode({
-        'sending': sending,
         'bufferMs': bufferMs,
         'device': device,
         'quiet': quiet,
