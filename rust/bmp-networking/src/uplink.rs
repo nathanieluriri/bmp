@@ -77,6 +77,7 @@ struct Queue {
     silent_run: u32,
     idle: bool,
     ignore_until: Option<Instant>,
+    last_push: Option<Instant>,
 }
 
 struct Shared {
@@ -130,8 +131,8 @@ impl Uplink {
     }
 
     /// Queue captured canonical audio of any length. Called from the capture
-    /// thread; returns the media command the hub asked for, if any.
-    pub fn push(&self, pcm: &[f32]) -> Option<MediaCommand> {
+    /// thread.
+    pub fn push(&self, pcm: &[f32]) {
         let s = &self.shared;
         let level = peak(pcm);
         let mut q = lock(&s.queue);
@@ -145,6 +146,7 @@ impl Uplink {
             q.partial.clear();
         }
         q.clock_us += span;
+        q.last_push = Some(Instant::now());
 
         let ignore = q.ignore_until.is_some_and(|t| Instant::now() < t);
         if s.paused.load(Ordering::Relaxed) || ignore {
@@ -173,7 +175,6 @@ impl Uplink {
             v.idle = idle;
         }
         s.wake.notify_one();
-        self.take_media()
     }
 
     fn enqueue(&self, q: &mut Queue, block: Block) {
@@ -256,11 +257,16 @@ enum Outcome {
     Refused(String),
 }
 
-async fn run(s: Arc<Shared>, cfg: UplinkConfig) {
+async fn run(s: Arc<Shared>, mut cfg: UplinkConfig) {
     let mut wait = Duration::from_millis(300);
     loop {
         let began = Instant::now();
         let outcome = session(&s, &cfg).await;
+        // Reconnect only to the hub the user chose, not to whatever took its address.
+        let known = lock(&s.view).hub_fingerprint.clone();
+        if cfg.sender.expect_fingerprint.is_empty() {
+            cfg.sender.expect_fingerprint = known;
+        }
         if s.stop.load(Ordering::Relaxed) {
             break;
         }
@@ -403,6 +409,14 @@ async fn live(s: &Shared, tx: &mut Sender) -> Outcome {
         tokio::select! {
             _ = s.wake.notified() => {}
             _ = ping.tick() => {
+                {
+                    // Windows delivers no loopback audio at all while nothing plays.
+                    let mut q = lock(&s.queue);
+                    if q.last_push.is_some_and(|t| t.elapsed() > PING) {
+                        q.idle = true;
+                        q.silent_run = SILENT_BLOCKS;
+                    }
+                }
                 if heard.elapsed() > LINK_LOST {
                     return Outcome::Lost("lost the hub, reconnecting".into());
                 }

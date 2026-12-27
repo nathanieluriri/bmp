@@ -73,6 +73,8 @@ pub struct SenderConfig {
     pub require_encryption: bool,
     /// Prefer Opus when the hub supports it (one MTU per packet).
     pub prefer_opus: bool,
+    /// Refuse any hub but this one. Empty accepts whoever answers.
+    pub expect_fingerprint: String,
     /// How long to wait for the HelloAck.
     pub handshake_timeout: Duration,
     /// How long to wait for `Ready` after the confirm token is sent. A human has
@@ -89,6 +91,7 @@ impl SenderConfig {
             bitrate: 160_000,
             require_encryption: true,
             prefer_opus: true,
+            expect_fingerprint: String::new(),
             handshake_timeout: Duration::from_secs(4),
             approval_timeout: Duration::from_secs(120),
         }
@@ -293,6 +296,13 @@ impl Sender {
         if self.cfg.require_encryption && !session.supports(bmp_common::CAP_ENCRYPTION) {
             self.stats.state = SenderState::Rejected(RejectReason::VersionMismatch);
             return Err(BmpError::Pairing("hub does not support encryption".into()));
+        }
+        let expect = &self.cfg.expect_fingerprint;
+        if !expect.is_empty() && expect != session.fingerprint() {
+            self.stats.state = SenderState::Rejected(RejectReason::KeyChanged);
+            return Err(BmpError::Pairing(
+                "a different hub answered at this address".into(),
+            ));
         }
         if session.key_changed {
             self.stats.state = SenderState::Rejected(RejectReason::KeyChanged);
