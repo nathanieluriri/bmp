@@ -100,7 +100,7 @@ cargo test --workspace                 # 223 passed / 0 failed
                                        # bmp-networking 36+19+10, bmp-bridge 1, bmp-cli 1
 cargo build --release -p bmp-cli       # warning-free
 (cd packages/bmp_bridge && flutter test)   # 49
-(cd packages/bmp_ui     && flutter test)   # 56
+(cd packages/bmp_ui     && flutter test)   # 59
 (cd apps/desktop        && flutter test)   # 1
 (cd apps/mobile         && flutter test)   # 5
 flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge packages/bmp_ui   # No issues found
@@ -200,6 +200,9 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
 7. Swap roles: **On this phone** on the phone, **On another device** on the PC. Play something on the PC,
    lock the phone, swipe the app away: it must keep playing until Stop in the
    notification. Unplug the phone's headphones: it must pause.
+   While it plays, the lock screen player must name the PC. With the app in the
+   background, connect a new device: a heads-up must ask to let it play, with its code.
+   On Android 16, sending must show a "Sharing" chip in the status bar.
 8. If nothing is audible, run `bmp-cli.exe hub --record %TEMP%\hub.wav --seconds 20`
    and keep the file.
 
