@@ -2,4 +2,5 @@
 <resources>
     <color name="page">#0F1112</color>
     <color name="icon">#171D1E</color>
+    <color name="accent">#63D9D4</color>
 </resources>

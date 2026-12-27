@@ -13,9 +13,11 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.IBinder
+import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
@@ -32,6 +34,14 @@ class HubService : Service() {
         const val EXTRA_ADDRESS = "address"
         private const val NOTIFICATION_ID = 48091
         private const val ORPHAN_BLOCKS = 300
+
+        /// A queue lengthened by one bad moment comes back down after this long
+        /// without another underrun, so the delay does not stay for the rest of the day.
+        private const val CALM_MS = 20_000L
+
+        @Volatile
+        var running: HubService? = null
+            private set
     }
 
     private lateinit var locks: Locks
@@ -40,6 +50,7 @@ class HubService : Service() {
     private var player: Thread? = null
     private var address = ""
     private var held = false
+    private var playingNames = emptyList<String>()
 
     /// The hold came from a phone call or similar, so it ends by itself.
     private var heldByFocus = false
@@ -102,6 +113,7 @@ class HubService : Service() {
     }
 
     override fun onDestroy() {
+        running = null
         if (playing) {
             playing = false
             player?.join(500)
@@ -130,6 +142,7 @@ class HubService : Service() {
             return
         }
         playing = true
+        running = this
         locks.acquire(discoverable = true)
         registerReceiver(unplugged, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         audio.requestAudioFocus(focus)
@@ -148,8 +161,36 @@ class HubService : Service() {
             audio.requestAudioFocus(focus)
         }
         Native.holdAll(on)
+        refresh()
+    }
+
+    /// Who is playing here, as the app last saw it.
+    fun show(names: List<String>, allHeld: Boolean) {
+        if (names == playingNames && (allHeld == held || heldByFocus)) {
+            return
+        }
+        playingNames = names
+        // A pause pressed in the app reaches Rust there; this only keeps the
+        // notification and the lock screen in step with it.
+        if (!heldByFocus) held = allHeld
+        refresh()
+    }
+
+    private fun refresh() {
         showState()
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+    }
+
+    private val who: String
+        get() = when (playingNames.size) {
+            0 -> ""
+            1 -> playingNames[0]
+            2 -> "${playingNames[0]} and ${playingNames[1]}"
+            else -> "${playingNames[0]} and ${playingNames.size - 1} more"
+        }
+
+    private val art by lazy {
+        android.graphics.BitmapFactory.decodeResource(resources, R.drawable.notify_art)
     }
 
     private fun showState() {
@@ -166,11 +207,30 @@ class HubService : Service() {
                 )
                 .build(),
         )
+        session.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title())
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, detail())
+                .putBitmap(MediaMetadata.METADATA_KEY_ART, art)
+                .build(),
+        )
+    }
+
+    private fun title() = when {
+        who.isEmpty() -> if (held) "Paused" else "Ready to play"
+        held -> "$who is paused"
+        else -> who
+    }
+
+    private fun detail() = when {
+        who.isNotEmpty() -> "Playing on this phone"
+        address.isEmpty() -> "Other devices can send their sound here"
+        else -> "Other devices can send their sound here, at $address"
     }
 
     private fun notification(): Notification = audioNotification(
-        if (held) "Paused" else "Ready to play here",
-        if (address.isEmpty()) "This phone is a hub" else "This phone is a hub at $address",
+        title(),
+        detail(),
         listOf(
             if (held) {
                 action(android.R.drawable.ic_media_play, "Resume", ACTION_RESUME)
@@ -183,7 +243,7 @@ class HubService : Service() {
         Notification.MediaStyle()
             .setMediaSession(session.sessionToken)
             .setShowActionsInCompactView(0, 1),
-    ).build()
+    ).setCategory(Notification.CATEGORY_TRANSPORT).build()
 
     private fun openTrack(): AudioTrack {
         val minimum = AudioTrack.getMinBufferSize(
@@ -222,6 +282,7 @@ class HubService : Service() {
             track.setBufferSizeInFrames(frames * 3)
             track.play()
             var underruns = track.underrunCount
+            var calmSince = SystemClock.elapsedRealtime()
             while (playing) {
                 orphaned = if (Native.render(block, BLOCK_SAMPLES)) 0 else orphaned + 1
                 if (orphaned > ORPHAN_BLOCKS) {
@@ -234,9 +295,14 @@ class HubService : Service() {
                 if (track.write(block, BLOCK_SAMPLES * 4, AudioTrack.WRITE_BLOCKING) < 0) {
                     break
                 }
+                val now = SystemClock.elapsedRealtime()
                 if (track.underrunCount > underruns) {
                     underruns = track.underrunCount
                     track.setBufferSizeInFrames(track.bufferSizeInFrames + frames)
+                    calmSince = now
+                } else if (now - calmSince > CALM_MS && track.bufferSizeInFrames > frames * 3) {
+                    track.setBufferSizeInFrames(track.bufferSizeInFrames - frames)
+                    calmSince = now
                 }
             }
             track.release()

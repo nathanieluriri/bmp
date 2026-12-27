@@ -188,6 +188,12 @@ Android 14+ the capture runs in a foreground service declared with
 `MediaProjection` consent dialog; that is a Play-policy requirement, not a
 preference. `POST_NOTIFICATIONS` is requested for that notification.
 
+The notifications say where the sound goes. Sending asks Android 16 for a Live Update
+(`POST_PROMOTED_NOTIFICATIONS`, a chip in the status bar); older versions show the
+same card. Playing here fills the media session, so the lock screen and Quick
+Settings player name the device that is playing. A device asking to play while the
+app is out of sight gets a heads-up with its code, hidden on a locked screen.
+
 A `buildBmpBridge` Gradle task hooked to `preBuild` cross-compiles the engine and
 installs `libbmp_bridge.so` into `src/main/jniLibs/arm64-v8a/`, so the APK is
 self-contained. This path has been executed end to end on Linux (SDK 36 + NDK

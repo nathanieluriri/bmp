@@ -71,7 +71,12 @@ class _SourcePageState extends State<SourcePage> {
   bool _scanning = false;
   bool _starting = false;
   bool _wasLive = false;
+  bool _typing = false;
   String? _notice;
+  Timer? _rescan;
+
+  /// Devices come and go, so the list keeps itself fresh while it is shown.
+  static const _rescanEvery = Duration(seconds: 6);
 
   SourceController get source => widget.source;
 
@@ -88,10 +93,16 @@ class _SourcePageState extends State<SourcePage> {
         _scan();
       }
     });
+    if (widget.autoScan) {
+      _rescan = Timer.periodic(_rescanEvery, (_) {
+        if (!_starting) _scan();
+      });
+    }
   }
 
   @override
   void dispose() {
+    _rescan?.cancel();
     source.removeListener(_onSource);
     _address.dispose();
     super.dispose();
@@ -263,44 +274,56 @@ class _SourcePageState extends State<SourcePage> {
               _scanning
                   ? 'Looking for devices on your Wi-Fi.'
                   : 'Nothing found yet. On the other device, open BMP and choose '
-                      '"On this ${widget.platform.isPhone ? 'PC' : 'phone'}".',
+                      '"On this ${widget.platform.isPhone ? 'PC' : 'phone'}". '
+                      'It shows up here by itself.',
               key: Key(_scanning ? 'looking' : 'nothing-found'),
               style: Look.body,
             ),
           ),
-        const SizedBox(height: 22),
-        Text('Not in the list?', style: Look.heading),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                key: const Key('address'),
-                controller: _address,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                style: Look.body,
-                decoration: const InputDecoration(
-                    hintText: 'Type the address it shows'),
-                onSubmitted: _starting ? null : _connect,
+        const SizedBox(height: 18),
+        if (_typing || (_found.isEmpty && known.isEmpty && !_scanning))
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('address'),
+                  controller: _address,
+                  autofocus: _typing,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  style: Look.body,
+                  decoration: const InputDecoration(
+                      hintText: 'Or type the address it shows'),
+                  onSubmitted: _starting ? null : _connect,
+                ),
               ),
+              const SizedBox(width: 12),
+              RoundButton(
+                key: const Key('connect'),
+                icon: Icons.arrow_forward_rounded,
+                label: 'Connect to this address',
+                primary: true,
+                onTap: _starting ? null : () => _connect(_address.text),
+              ),
+            ],
+          )
+        else
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const Key('type-address'),
+              onPressed: () => setState(() => _typing = true),
+              style: TextButton.styleFrom(foregroundColor: Look.dim),
+              icon: const Icon(Icons.keyboard_rounded, size: 20),
+              label: Text('Not in the list? Type its address',
+                  style: Look.body.copyWith(color: Look.dim)),
             ),
-            const SizedBox(width: 12),
-            RoundButton(
-              key: const Key('connect'),
-              icon: Icons.arrow_forward_rounded,
-              label: 'Connect to this address',
-              primary: true,
-              onTap: _starting ? null : () => _connect(_address.text),
-            ),
-          ],
-        ),
-        const SizedBox(height: 22),
+          ),
+        const SizedBox(height: 18),
         Text(
           widget.platform.isPhone
-              ? 'Android will ask to record the screen. That is its only way to share '
-                  'sound: BMP takes the audio and never looks at the picture. Calls '
-                  'are never captured.'
+              ? 'Android asks to share the screen because that is how it shares '
+                  'sound. BMP only takes the sound, and never calls.'
               : 'Sends everything this PC plays. Your own speakers keep playing as '
                   'they are.',
           style: Look.small,

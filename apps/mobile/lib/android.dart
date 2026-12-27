@@ -99,4 +99,15 @@ class AndroidPlatform extends BmpPlatform {
 
   @override
   Future<void> hubStopped() => _channel.invokeMethod<void>('stopHub');
+
+  @override
+  Future<void> sendingTo(String name) => _channel.invokeMethod<void>('sendingTo', name);
+
+  @override
+  Future<void> hubChanged(HubNews news) => _channel.invokeMethod<void>('hubNews', {
+        'playing': news.playing,
+        'held': news.held,
+        'asking': news.asking,
+        'code': news.code,
+      });
 }

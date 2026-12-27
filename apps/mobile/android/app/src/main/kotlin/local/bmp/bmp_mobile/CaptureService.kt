@@ -83,6 +83,7 @@ class CaptureService : Service() {
     private var record: AudioRecord? = null
     private var pump: Thread? = null
     private var paused = false
+    private var target = ""
     private var mediaPlaying: Boolean? = null
 
     @Volatile
@@ -160,12 +161,26 @@ class CaptureService : Service() {
 
     fun showPaused(on: Boolean) {
         paused = on
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+        refresh()
     }
 
+    /// Where the sound goes, once the other device has said who it is.
+    fun showTarget(name: String) {
+        target = name
+        refresh()
+    }
+
+    private fun refresh() =
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+
     private fun notification(): Notification = audioNotification(
-        if (paused) "Sending is paused" else "Sending this phone's audio",
-        "Stop also ends the screen capture session",
+        when {
+            target.isEmpty() -> if (paused) "Sending is paused" else "Sharing this phone's sound"
+            paused -> "Paused for $target"
+            else -> "Playing on $target"
+        },
+        if (paused) "Resume when you are ready. Stop also ends the screen share."
+        else "Everything this phone plays goes there. Stop also ends the screen share.",
         listOf(
             if (paused) {
                 action(android.R.drawable.ic_media_play, "Resume", ACTION_TOGGLE)
@@ -174,7 +189,9 @@ class CaptureService : Service() {
             },
             action(android.R.drawable.ic_menu_close_clear_cancel, "Stop", ACTION_STOP),
         ),
-    ).build()
+    ).setStyle(Notification.BigTextStyle())
+        .liveUpdate(if (paused) "Paused" else "Sharing")
+        .build()
 
     private fun begin(intent: Intent) {
         // Android 14 only answers getMediaProjection from a foreground service of

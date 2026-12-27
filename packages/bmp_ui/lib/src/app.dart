@@ -81,6 +81,8 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   late final bool _resumed;
   KnownHub? _goTo;
   bool _wasSending = false;
+  String _sendingTo = '';
+  HubNews _news = const HubNews();
   String _address = '';
   late final Future<void> _splash = app.platform.splashDone();
 
@@ -109,7 +111,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       storePath: _file('bmp-hubs.json'),
       loopback: !app.platform.isPhone,
     )..addListener(_onSource);
-    _hub.addListener(_follow);
+    _hub.addListener(_onHub);
     _hub.startPolling();
     _source.startPolling();
     if (!app.platform.isPhone && app.startupError == null) {
@@ -143,8 +145,9 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         _source.startPolling();
         unawaited(_findAddress());
       case AppLifecycleState.paused:
-        // Nobody is looking. The audio does not depend on this.
-        _hub.stopPolling();
+        // Nobody is looking. The audio does not depend on this, but a running hub
+        // still has to notice a device asking to play.
+        if (!_hub.running) _hub.stopPolling();
         _source.stopPolling();
       default:
     }
@@ -164,6 +167,33 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       unawaited(app.platform.stopCapture());
     }
     _wasSending = sending;
+    final s = _source.state;
+    final to = _source.live && s != null ? (s.hubName.isEmpty ? s.hub : s.hubName) : '';
+    if (to != _sendingTo) {
+      _sendingTo = to;
+      if (to.isNotEmpty) unawaited(app.platform.sendingTo(to));
+    }
+    _follow();
+  }
+
+  void _onHub() {
+    final joined = _hub.peers.where((p) => p.accepted).toList();
+    final asking = _hub.pending.firstOrNull;
+    final news = _hub.running
+        ? HubNews(
+            playing: [
+              for (final p in joined)
+                if (!p.stale && p.streaming && !p.held && !p.muted && !p.paused) p.name,
+            ],
+            held: joined.isNotEmpty && joined.every((p) => p.held),
+            asking: asking?.name ?? '',
+            code: asking?.sas ?? '',
+          )
+        : const HubNews();
+    if (news != _news) {
+      _news = news;
+      unawaited(app.platform.hubChanged(news));
+    }
     _follow();
   }
 

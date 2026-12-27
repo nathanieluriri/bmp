@@ -18,6 +18,9 @@
          only asked when they refuse without it. The microphone is never opened. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Lets Android 16 lift the sending notification into a chip in the status
+         bar (a Live Update). A normal permission: nothing is asked. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
 
     <application
         android:label="BMP"

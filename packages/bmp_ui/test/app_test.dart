@@ -64,6 +64,48 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('the notification hears who plays and who asks, once each',
+      (tester) async {
+    final backend = FakeBmpBackend();
+    final phone = FakePhone();
+    await mountApp(tester, backend, phone);
+    await tester.tap(find.byKey(const Key('go-play')));
+    await change(tester);
+    expect(phone.calls.where((c) => c.startsWith('hub:')), isEmpty);
+
+    backend.hubStateValue = fakeHubState(
+      peers: [fakePeer(name: 'Office PC', platform: 'windows')],
+      pending: [fakePending(name: 'Galaxy A54', sas: '112233')],
+    );
+    await tester.pump(const Duration(milliseconds: 900));
+    await settle(tester);
+    expect(phone.calls.where((c) => c == 'hub:Office PC:false:Galaxy A54:112233'),
+        hasLength(1));
+
+    backend.hubStateValue = fakeHubState(
+        peers: [fakePeer(name: 'Office PC', platform: 'windows', held: true)]);
+    await tester.pump(const Duration(milliseconds: 900));
+    await settle(tester);
+    expect(phone.calls.last, 'hub::true::');
+    await close(tester);
+  });
+
+  testWidgets('sending tells the notification where the sound goes',
+      (tester) async {
+    final backend = FakeBmpBackend();
+    final phone = FakePhone();
+    await mountApp(tester, backend, phone);
+    await tester.tap(find.byKey(const Key('go-send')));
+    await change(tester);
+    await tester.tap(find.byKey(const Key('hub-192.168.1.10:48090')));
+    await change(tester);
+    backend.sourceStateValue = fakeSourceState();
+    await tester.pump(const Duration(milliseconds: 600));
+    await settle(tester);
+    expect(phone.calls.where((c) => c.startsWith('sendingTo:')), hasLength(1));
+    await close(tester);
+  });
+
   testWidgets('a PC can send its own sound', (tester) async {
     final backend = FakeBmpBackend();
     await mountApp(tester, backend, BmpPlatform());

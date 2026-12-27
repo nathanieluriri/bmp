@@ -100,18 +100,18 @@ export PATH="$PATH:/opt/flutter/bin"                       # wherever Flutter li
 # `flutter test` needs the project's own directory as cwd (it refuses to run from a
 # workspace root: "No pubspec.yaml file found"). `flutter analyze` does take paths.
 (cd packages/bmp_bridge && flutter test)   #   49 passed
-(cd packages/bmp_ui     && flutter test)   #   56 passed
+(cd packages/bmp_ui     && flutter test)   #   59 passed
 (cd apps/desktop        && flutter test)   #    1 passed
 (cd apps/mobile         && flutter test)   #    5 passed
 flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge packages/bmp_ui   # No issues found!
 ```
 
-111 Dart tests, all runnable with **no native library present**: they inject the fake
+114 Dart tests, all runnable with **no native library present**: they inject the fake
 bridge from `packages/bmp_bridge/lib/testing.dart`.
 
 - `packages/bmp_bridge` (49): controllers, formatting, status words, and which network
   address is shown to people.
-- `packages/bmp_ui` (56): the home, sending, playing and settings screens and the shell
+- `packages/bmp_ui` (59): the home, sending, playing and settings screens and the shell
   around them, including that a device is never both sides at once, that the capture
   ends whenever the sending ends, that the last device is one tap away, that the intro
   plays once and a tap cuts it short, and that reduced motion plays no effects.
