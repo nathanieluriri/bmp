@@ -1,5 +1,5 @@
 name: bmp_desktop
-description: "BMP hub for Windows: receives phone audio and plays it through the selected output."
+description: "BMP for Windows: plays audio from other devices, or sends this PC's audio to one."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -35,6 +35,8 @@ dependencies:
   # developer machine always tests the bridge code it is shipping.
   bmp_bridge:
     path: ../../packages/bmp_bridge
+  bmp_ui:
+    path: ../../packages/bmp_ui
 
   # The pairing store lives in the per-user documents dir.
   path_provider: ^2.1.5

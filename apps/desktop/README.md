@@ -1,12 +1,12 @@
-# bmp_desktop — the Windows hub
+# bmp_desktop: the Windows app
 
-Receives phone audio over the LAN and plays it through the Windows output device
-the user picked, usually Bluetooth headphones. UI in Dart, everything that touches
-samples in Rust.
+Plays audio other devices send, through the Windows output the user picked, or sends
+what this PC is playing to another device. The UI is `packages/bmp_ui`, everything that
+touches samples is Rust.
 
 - Product/technical spec: see the repository root [`README.md`](../../README.md).
 - What is verified and what still needs hardware: [`docs/TESTING.md`](../../docs/TESTING.md).
-- UI: `lib/hub_page.dart` (device picker, consent list, per-phone gain/mute, stats).
+- UI: `packages/bmp_ui`. `lib/main.dart` only passes in the platform.
 - Native surface: `package:bmp_bridge` → `rust/bmp-bridge/src/api.rs`.
 
 ## Build and run
@@ -14,7 +14,7 @@ samples in Rust.
 ```sh
 flutter pub get
 flutter run -d windows --release   # cargo runs as part of the CMake build
-flutter test                       # 16 widget tests, no native library needed
+flutter test                       # the UI's own tests are in packages/bmp_ui
 ```
 
 Use `--release` (or `--profile`) for anything audible: the CMake hook mirrors the
