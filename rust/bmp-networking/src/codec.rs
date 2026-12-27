@@ -45,13 +45,17 @@ pub trait BlockCodec: Send {
         bmp_common::HEADER_LEN + self.bitrate_bps() as usize / 8 * 10 / 1000
     }
 
-    /// Trade error resilience for latency on the encoder side. In low-latency mode
-    /// an Opus encoder stops bundling in-band FEC, so a dropped packet is
-    /// concealed immediately instead of forcing the receiver to hold a packet back
-    /// to rebuild it. Best-effort: an unsupported codec or a rejected setting
-    /// leaves the encoder on its robust defaults. PCM has no FEC, so the default
-    /// is a no-op.
-    fn set_low_latency(&mut self, _on: bool) {}
+    /// Whether datagrams repeat earlier frames. Only worth it for a codec whose
+    /// frames are small enough that several share one MTU.
+    fn redundant(&self) -> bool {
+        false
+    }
+
+    /// Produce a block for a packet that never arrived. `false` when the codec
+    /// has no better guess than silence.
+    fn conceal(&mut self, _out: &mut [f32]) -> bool {
+        false
+    }
 }
 
 fn check_block(pcm: &[f32]) -> BmpResult<usize> {
@@ -166,10 +170,9 @@ impl OpusCodec {
             .map_err(enc_err)?;
         enc.set_bitrate(opus::Bitrate::Bits(bitrate as i32))
             .map_err(enc_err)?;
-        // In-band forward error correction: a lost packet is recovered from the
-        // *next* one, which is far better than concealment on a lossy Wi-Fi link.
-        enc.set_inband_fec(true).map_err(enc_err)?;
-        enc.set_packet_loss_perc(10).map_err(enc_err)?;
+        // In-band FEC is left off: it only exists in SILK, and LowDelay is CELT
+        // only. Loss is covered by repeating whole frames in later datagrams.
+        enc.set_inband_fec(false).map_err(enc_err)?;
         enc.set_signal(opus::Signal::Music).map_err(enc_err)?;
         Ok(Self {
             enc,
@@ -235,14 +238,12 @@ impl BlockCodec for OpusCodec {
         self.bitrate
     }
 
-    fn set_low_latency(&mut self, on: bool) {
-        // FEC is a latency tax: a lost frame can only be rebuilt from the *next*
-        // packet, so the receiver must hold audio back to wait for it. On a clean
-        // link the operator pulled for latency, so drop the redundancy and the
-        // loss budget that drives it. Best-effort — a rejected setting just keeps
-        // the robust defaults rather than failing the stream.
-        let _ = self.enc.set_inband_fec(!on);
-        let _ = self.enc.set_packet_loss_perc(if on { 0 } else { 10 });
+    fn redundant(&self) -> bool {
+        true
+    }
+
+    fn conceal(&mut self, out: &mut [f32]) -> bool {
+        self.decode(&[], out).is_ok()
     }
 }
 
@@ -362,24 +363,6 @@ mod tests {
             out.iter().all(|&s| s.abs() <= 1.0),
             "concealment must stay bounded"
         );
-    }
-
-    #[cfg(feature = "opus")]
-    #[test]
-    fn low_latency_mode_still_round_trips() {
-        // The whole point of the toggle is that it must not corrupt the stream:
-        // flip FEC off mid-session and the next block still decodes to a full
-        // frame count. A strict "packets got smaller" assertion would be flaky
-        // (FEC only pads when the encoder expects loss), so we check correctness.
-        let mut c = OpusCodec::new(64_000).unwrap();
-        let pcm = ramp();
-        let _ = c.encode(&pcm).unwrap();
-        c.set_low_latency(true);
-        let wire = c.encode(&pcm).unwrap();
-        assert!(!wire.is_empty(), "a low-latency block still produces payload");
-        let mut out = vec![0.0f32; pcm.len()];
-        let frames = c.decode(&wire, &mut out).unwrap();
-        assert_eq!(frames, FRAMES_PER_PACKET, "a low-latency block must decode fully");
     }
 
     #[test]

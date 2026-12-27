@@ -1,6 +1,7 @@
 //! BMP's Flutter bridge crate.
 //!
-//! [`api`] is the whole boundary: DTOs in, DTOs out, plus a bounded PCM queue.
+//! [`api`] is the whole boundary: DTOs in, DTOs out. Audio never
+//! crosses it: [`native`] hands PCM straight to and from the platform's own threads.
 //! `frb_generated` is written by `flutter_rust_bridge_codegen` (see
 //! `tools/frb.sh`) and is the only file in here nobody wrote by hand.
 //!
@@ -21,3 +22,4 @@
 mod frb_generated;
 
 pub mod api;
+pub mod native;

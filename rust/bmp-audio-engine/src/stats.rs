@@ -68,7 +68,13 @@ pub struct SourceSnapshot {
     pub gain: f32,
     pub muted: bool,
     pub streaming: bool,
+    /// Paused from the hub.
+    pub held: bool,
+    /// Paused by the sender.
+    pub paused: bool,
     pub depth_ms: u64,
+    /// Depth being steered for, which grows with measured jitter.
+    pub target_ms: u32,
     pub level: f32,
     /// No packet for longer than the stale threshold.
     pub stale: bool,
@@ -79,6 +85,10 @@ pub struct SourceSnapshot {
     pub frames_dropped_full: u64,
     pub last_seq: Option<u64>,
     pub underruns: u64,
+    /// Packets that never arrived and had to be concealed.
+    pub lost_packets: u64,
+    /// Packets lost on the network but rebuilt from redundancy.
+    pub recovered_packets: u64,
     pub latency: LatencyStats,
 }
 
@@ -91,7 +101,10 @@ impl Default for SourceSnapshot {
             gain: 1.0,
             muted: false,
             streaming: false,
+            held: false,
+            paused: false,
             depth_ms: 0,
+            target_ms: 0,
             level: 0.0,
             stale: false,
             last_rx_unix_ms: 0,
@@ -101,6 +114,8 @@ impl Default for SourceSnapshot {
             frames_dropped_full: 0,
             last_seq: None,
             underruns: 0,
+            lost_packets: 0,
+            recovered_packets: 0,
             latency: LatencyStats::default(),
         }
     }
@@ -130,6 +145,8 @@ pub struct EngineStats {
     pub max_latency_ms: f32,
     /// True when a pump thread feeds a ring instead of mixing in the callback.
     pub decoupled: bool,
+    /// Audio queued between the mixer and the device.
+    pub output_ms: f32,
     pub sources: Vec<SourceSnapshot>,
 }
 

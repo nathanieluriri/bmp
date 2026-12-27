@@ -8,11 +8,12 @@ that were already learned the hard way. Read it before you touch code.
 
 ## 1. What BMP is
 
-An Android phone captures its own media audio (`AudioPlaybackCapture`), streams it
-over Wi-Fi (UDP, AES-256-GCM, Opus) to a hub running on a Windows PC, and the PC
-plays it through whatever output device the user selected — normally Bluetooth
-headphones — while Windows' own audio keeps playing at the same time. BMP is one
-shared-mode WASAPI render client; it never takes the device over.
+BMP plays one device's audio through another over Wi-Fi (UDP, AES-256-GCM, Opus).
+Either app can be either side: the **hub** receives and plays, the **source** captures
+and sends. The usual pair is an Android phone sending (`AudioPlaybackCapture`) to a
+Windows PC that plays it through Bluetooth headphones while Windows' own audio keeps
+playing. On Windows BMP is one shared-mode WASAPI render client; it never takes the
+device over. One device is never both sides at once: that would feed back.
 
 Spec: `BMP_Product_and_Technical_Specification_v0.1.docx` (§13 = the 8 acceptance
 criteria). `docs/TESTING.md` records what has actually been proven and what still
@@ -33,14 +34,15 @@ needs hardware. `README.md` has the architecture and build recipes.
 4. **The flutter_rust_bridge pair must stay in sync.**
    `rust/bmp-bridge/src/frb_generated.rs` and
    `packages/bmp_bridge/lib/src/rust/frb_generated.dart` carry the same content
-   hash (`1578518116`). If they disagree the bridge refuses to load — that is the
+   hash (`-676164415`). If they disagree the bridge refuses to load: that is the
    point of the check. Codegen is only needed after editing
    `rust/bmp-bridge/src/api.rs`.
 5. **Do not "modernise" the Material import.** Flutter 3.50 deprecates
    `package:flutter/material.dart` in favour of `material_ui`; the apps stay on
    in-SDK Material with `// ignore_for_file: deprecated_member_use`.
 6. **Identity is a random persisted key, never a label.** `bmp-hub.key` (hub) and
-   the phone's private-preferences secret are the real private identities.
+   the phone's private-preferences secret are the real private identities; a PC that
+   sends keeps `bmp-source.key`.
    `Identity::from_label` exists for tests only and must warn when used.
 7. **Android builds must pass `--target-platform android-arm64`.** A plain
    `flutter build apk` emits a universal APK with armeabi-v7a/x86_64 Flutter code
@@ -51,6 +53,16 @@ needs hardware. `README.md` has the architecture and build recipes.
    (`OPUS_NO_PKG=1 OPUS_STATIC=1 LIBOPUS_LIB_DIR=<prefix>/lib`). `audiopus_sys`'s
    bundled CMake build silently produces host objects and the link then dies with
    `libopus.a(decode_indices.c.o) is incompatible with aarch64linux`.
+9. **Audio never crosses Dart.** On Android, Kotlin's audio threads call
+   `bmp-bridge/src/native.rs` directly through `Native.kt`; on Windows, Rust owns both
+   devices. Putting PCM back on a platform channel brings the stutter back.
+10. **Every way of ending a capture must reach `CaptureService.onDestroy`.** That is
+    where `MediaProjection.stop()` happens, and until it does Android keeps showing
+    the phone as being recorded.
+11. **The AES-GCM nonce is direction + kind + sequence.** Any new sealed message needs
+    its own `MsgKind`, or its own counter, so that no nonce is used twice.
+12. **Wire changes bump `PROTOCOL_VERSION`** (now 2). A hub answers an older peer with
+    a rejection in the peer's own version, so it can say "update" instead of hanging.
 
 ---
 
@@ -63,7 +75,7 @@ packages require**, and there is no disk budget to install toolchains.
 
 | Workflow | Runner | What it does | Artifact |
 |---|---|---|---|
-| `.github/workflows/gates.yml` | ubuntu | `cargo test --workspace`, `cargo build --release -p bmp-cli`, `flutter test` ×3, `flutter analyze` | — |
+| `.github/workflows/gates.yml` | ubuntu | `cargo test --workspace`, `cargo build --release -p bmp-cli`, `flutter test` ×4, `flutter analyze` | — |
 | `.github/workflows/windows.yml` | windows | `bmp-cli.exe` (MSVC) and `flutter build windows --release` for the hub GUI | `bmp-cli-windows`, `bmp-desktop-windows` |
 | `.github/workflows/android.yml` | ubuntu | cross-builds libopus + `bmp-bridge` for arm64-v8a, then `flutter build apk --release --target-platform android-arm64` | `bmp-android-apk` |
 
@@ -83,14 +95,15 @@ verified against and the oldest that satisfies `sdk: ^3.14.2`.
 ## 4. The gates and the numbers they are expected to produce
 
 ```sh
-cargo test --workspace                 # 183 passed / 0 failed / 0 warnings
-                                       # bmp-common 26+28, bmp-audio-engine 65+15,
-                                       # bmp-networking 34+15
+cargo test --workspace                 # 223 passed / 0 failed
+                                       # bmp-common 26+33, bmp-audio-engine 72+25,
+                                       # bmp-networking 36+19+10, bmp-bridge 1, bmp-cli 1
 cargo build --release -p bmp-cli       # warning-free
-(cd packages/bmp_bridge && flutter test)   # 36
-(cd apps/desktop        && flutter test)   # 16
-(cd apps/mobile         && flutter test)   # 23
-flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge   # No issues found
+(cd packages/bmp_bridge && flutter test)   # 49
+(cd packages/bmp_ui     && flutter test)   # 56
+(cd apps/desktop        && flutter test)   # 1
+(cd apps/mobile         && flutter test)   # 5
+flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge packages/bmp_ui   # No issues found
 ```
 
 Gotchas that are already paid for:
@@ -141,13 +154,16 @@ Gotchas that are already paid for:
 ```
 Cargo.toml / Cargo.lock     Rust workspace (5 crates)
 rust/bmp-common/            wire protocol, pairing handshake, identity, AES-256-GCM, HKDF/SAS
-rust/bmp-audio-engine/      jitter buffer, mixer, per-peer gain/mute, cpal (WASAPI) sink
-rust/bmp-networking/        UDP transport, mDNS announce/browse (_bmp._udp.local. :5353)
+rust/bmp-audio-engine/      jitter buffer, mixer, per-peer gain/mute/hold, cpal (WASAPI) sink,
+                            loopback capture, HostSink for Android's AudioTrack
+rust/bmp-networking/        UDP transport, hub, sender, uplink (reconnecting sender), mDNS and
+                            broadcast discovery
 rust/bmp-cli/               main.rs: hub | source | tone | wav | devices | selftest
-rust/bmp-bridge/            flutter_rust_bridge surface (api.rs + frb_generated.rs)
+rust/bmp-bridge/            flutter_rust_bridge surface (api.rs + frb_generated.rs), native.rs = JNI
 packages/bmp_bridge/        Dart package: generated bindings + hub/source controllers
-apps/desktop/               Flutter Windows hub UI (device picker, consent list, gain/mute, stats)
-apps/mobile/                Flutter Android sender + Kotlin capture service
+packages/bmp_ui/            the whole UI: home, sending, playing, settings, controls, 3D art, glass, effects (Sakuga VFX port, MIT)
+apps/desktop/               Windows shell around bmp_ui
+apps/mobile/                Android shell around bmp_ui + Kotlin CaptureService and HubService
 docs/TESTING.md             §A proven in the sandbox, §B the 8 AC, §C findings
 ```
 
@@ -168,16 +184,23 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
    (`adb install -r app-release.apk`). Phone and PC on the same Wi-Fi.
 3. On the PC run `bmp-cli.exe hub` (or the desktop app). First run: allow UDP
    48090 and 5353 through Windows Firewall.
-4. On the phone: **Find PCs** → pick the hub → **Connect**. Compare the 6-digit
-   code on both screens. In the hub console type `a 1` to approve (`l` list,
-   `d 1` deny, `q` quit).
-5. On the phone tap **Allow capture** and accept the Android screen-audio dialog,
-   then play music. The hub's packets/KB counters must climb; the codec line
-   should read `live: opus codec, ~188 byte datagrams`.
+4. On the phone choose **On another device**, tap the PC in **Choose a device** and
+   accept Android's capture dialog. Compare the 6-digit code on both screens and press **Allow** on the PC (in
+   the hub console type `a 1`; `l` list, `d 1` deny, `q` quit).
+5. Play music. The meters on both screens must move and the hub's counters climb.
+   Then, each on its own: pause in the player, **Pause** in BMP on the phone, and the
+   pause button on the PC. Each must go silent at once and resume without a burst of
+   old audio.
+   Press **Stop** on the phone: the screen-capture icon in the status bar must
+   disappear. Repeat with the notification's Stop, the system's own Stop, swiping the
+   app away, and Disconnect on the PC (up to 5 s).
 6. Play a YouTube video on the PC at the same time — both must be audible and
    neither may stutter. Then turn the phone's Wi-Fi off for 10 s and back on: the
    hub drops the source and re-accepts it **without** a new consent prompt.
-7. If nothing is audible, run `bmp-cli.exe hub --record %TEMP%\hub.wav --seconds 20`
+7. Swap roles: **On this phone** on the phone, **On another device** on the PC. Play something on the PC,
+   lock the phone, swipe the app away: it must keep playing until Stop in the
+   notification. Unplug the phone's headphones: it must pause.
+8. If nothing is audible, run `bmp-cli.exe hub --record %TEMP%\hub.wav --seconds 20`
    and keep the file.
 
 ---

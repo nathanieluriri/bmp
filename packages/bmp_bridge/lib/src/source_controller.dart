@@ -1,9 +1,7 @@
-/// The phone side: pair with a hub, hand it captured PCM, report health.
+/// The sending side: find a hub, connect, pause, report health.
 ///
-/// Audio capture is Android's job (`MediaProjection` + `AudioRecord` in Kotlin).
-/// This class only receives finished blocks through [feed] and forwards them to
-/// Rust, which encodes and sends them. Nothing here blocks, which matters because
-/// [feed] is called from the capture callback.
+/// Audio never passes through here. The platform's capture thread hands it to Rust
+/// directly, and Rust pairs, encodes, sends and reconnects on its own.
 library;
 
 import 'dart:async';
@@ -19,10 +17,12 @@ class SourceController extends ChangeNotifier {
     required this.identity,
     this.deviceName = 'Phone',
     this.platform = 'android',
+    this.storePath = '',
+    this.loopback = false,
     this.preferOpus = true,
-    this.bitrate = 96000,
-    this.approvalTimeout = const Duration(seconds: 2),
-    this.pollInterval = const Duration(milliseconds: 500),
+    this.bitrate = 160000,
+    this.approvalTimeout = const Duration(minutes: 2),
+    this.pollInterval = const Duration(milliseconds: 250),
   });
 
   final BmpBackend _backend;
@@ -32,6 +32,12 @@ class SourceController extends ChangeNotifier {
   final String identity;
   final String deviceName;
   final String platform;
+
+  /// Where known hubs and their keys are remembered.
+  final String storePath;
+
+  /// Rust captures this computer's own output. Phones capture natively instead.
+  final bool loopback;
   final bool preferOpus;
   final int bitrate;
   final Duration approvalTimeout;
@@ -53,14 +59,36 @@ class SourceController extends ChangeNotifier {
 
   bool get started => _state?.running ?? false;
 
-  /// The six digit code to compare with the PC. Empty until pairing gets that far.
+  bool get paused => _state?.paused ?? false;
+
+  /// The six digit code to compare with the hub. Empty until pairing gets that far.
   String get sas => _state?.sas ?? '';
 
-  String get hint => _error ?? sourceStateHint(_state?.state ?? 'idle');
+  /// Milliseconds of captured audio still waiting to be sent.
+  int get buffering => _state?.queueDepthMs ?? 0;
 
-  /// Seconds of streaming. One packet is 10 ms of audio, so the counter divides
-  /// straight out.
-  int get uptimeSeconds => _state == null ? 0 : _state!.packets.toInt() ~/ 100;
+  String get hint {
+    final s = _state;
+    if (_error != null) {
+      return _error!;
+    }
+    if (s == null) {
+      return sourceStateHint('idle');
+    }
+    if (s.error.isNotEmpty) {
+      return s.error;
+    }
+    if (live && s.paused) {
+      return 'Paused.';
+    }
+    if (live && s.idle) {
+      return 'Connected. Play something and it comes out over there.';
+    }
+    return sourceStateHint(s.state);
+  }
+
+  /// Seconds of audio sent. One packet is 10 ms.
+  int get uptimeSeconds => _state == null ? 0 : _state!.packetCount ~/ 100;
 
   void startPolling() {
     _timer?.cancel();
@@ -88,8 +116,9 @@ class SourceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Pair and begin. Returns false if the hub refused, with [error] set.
-  Future<bool> connect(String hub, {int port = 0}) async {
+  /// Start connecting. Returns false if it could not even begin, with [error] set;
+  /// everything after that shows up in [state].
+  Future<bool> connect(String hub, {int port = 0, String fingerprint = ''}) async {
     if (_busy) {
       return false;
     }
@@ -97,6 +126,12 @@ class SourceController extends ChangeNotifier {
     _error = null;
     notifyListeners();
     try {
+      if (_state != null && !started) {
+        // A refused or ended session still occupies its slot.
+        try {
+          await _backend.stopSource();
+        } catch (_) {}
+      }
       _state = await _backend.startSource(SourceStartDto(
         hub: hub,
         port: port,
@@ -106,10 +141,13 @@ class SourceController extends ChangeNotifier {
         preferOpus: preferOpus,
         bitrate: bitrate,
         approvalTimeoutMs: BigInt.from(approvalTimeout.inMilliseconds),
+        storePath: storePath,
+        expectFingerprint: fingerprint,
+        loopback: loopback,
       ));
       return true;
     } catch (e) {
-      _error = 'could not pair with $hub: $e';
+      _error = 'could not connect to $hub: $e';
       return false;
     } finally {
       _busy = false;
@@ -117,36 +155,23 @@ class SourceController extends ChangeNotifier {
     }
   }
 
-  /// Called from the capture callback. Never blocks: Rust queues the audio and
-  /// drops the oldest samples if the network stalls, and the queue depth it
-  /// reports back is what [buffering] shows between polls.
-  int _queueMs = 0;
-
-  /// Milliseconds of captured audio still waiting to be sent.
-  int get buffering => _queueMs;
-
-  void feed(List<double> samples) {
-    if (samples.isEmpty || !started) {
-      return;
-    }
+  /// Instant on both ends: the hub drops what it had queued.
+  void setPaused(bool on) {
     try {
-      _queueMs = _backend.pushPcm(samples);
+      _backend.pauseSource(on);
+    } catch (e) {
+      _error = '$e';
+    }
+    refresh();
+  }
+
+  Future<void> disconnect() async {
+    try {
+      _state = await _backend.stopSource();
       _error = null;
     } catch (e) {
       _error = '$e';
     }
-  }
-
-  Future<void> disconnect() async {
-    stopPolling();
-    try {
-      // Rust's stop already reports running:false / state "idle", and it carries
-      // the final packet counts, so there is nothing to invent here.
-      _state = await _backend.stopSource();
-    } catch (e) {
-      _error = '$e';
-    }
-    _queueMs = 0;
     notifyListeners();
   }
 
@@ -155,6 +180,7 @@ class SourceController extends ChangeNotifier {
       return await _backend.scanHubs(timeout);
     } catch (e) {
       _error = 'discovery failed: $e';
+      notifyListeners();
       return const [];
     }
   }

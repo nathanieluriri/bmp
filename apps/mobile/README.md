@@ -1,26 +1,33 @@
-# bmp_mobile — the Android sender
+# bmp_mobile: the Android app
 
-Captures this phone's media audio and streams it to a BMP hub on the LAN. The user
-plays music in any app; the PC's headphones carry it.
+Sends this phone's media audio to another device, or turns the phone into the hub that
+plays what others send.
 
 - Product/technical spec: see the repository root [`README.md`](../../README.md).
 - What is verified and what still needs hardware: [`docs/TESTING.md`](../../docs/TESTING.md).
-- UI: `lib/source_page.dart` (scan, connect, compare the 6-digit code, live meter).
-- Dart ↔ native: `lib/capture.dart` over `bmp.local.bmp/{capture,audio,net}`.
+- UI: `packages/bmp_ui`.
+- Dart to native: `lib/android.dart` over the one channel `bmp.local.bmp/device`.
 - Kotlin: `android/app/src/main/kotlin/local/bmp/bmp_mobile/`
-  - `MainActivity.kt` — channel glue, `MediaProjection` consent result, multicast lock.
-  - `CaptureService.kt` — foreground service that owns the
-    `AudioPlaybackCaptureConfiguration` stream and pumps 960-sample s16le blocks.
+  - `MainActivity.kt`: permissions, `MediaProjection` consent, control channel.
+  - `CaptureService.kt`: captures and hands blocks to Rust.
+  - `HubService.kt`: plays what Rust mixes, with the app closed and the screen off.
+  - `Native.kt`: the JNI calls, implemented in `rust/bmp-bridge/src/native.rs`.
 
-## How capture works
+## How capture works, and how it ends
 
-Android 10+ only exposes other apps' audio through `AudioPlaybackCapture`, and
-Android 14+ requires it to run inside a foreground service of type
-`mediaProjection` that was started after an explicit user consent dialog. So the
-flow is: tap **Grant** → system dialog → `CaptureService` starts, creates
-`AudioRecord` from the projection with `USAGE_MEDIA | USAGE_GAME |
-USAGE_UNKNOWN`, and emits 10 ms blocks; Dart decodes s16le for the meter and hands
-PCM to the Rust sender, which Opus-encodes and encrypts it.
+Android 10+ only exposes other apps' audio through `AudioPlaybackCapture`, which rides
+on a screen-capture session (`MediaProjection`). Android 14+ requires that to run in a
+foreground service of type `mediaProjection`. Tapping a hub asks for consent, starts
+`CaptureService`, and its thread hands 10 ms blocks to Rust.
+
+The session ends when `MediaProjection.stop()` is called, and only then does Android
+stop saying the screen is being recorded. The service's lifetime is the session's
+lifetime: Stop in the app, Stop in the notification, the system's own Stop, swiping the
+app away, and the hub going away for good all end in `onDestroy`, which stops the
+projection, restores the volume and removes the notification.
+
+Pausing keeps the session, so resuming is instant and needs no new consent. When a
+player pauses, `AudioPlaybackCallback` tells the hub at once.
 
 Any app that opts out of playback capture (some DRM'd streams, telephony, alarm
 audio) simply produces silence — that is an Android policy, not a bug here.
@@ -29,7 +36,7 @@ audio) simply produces silence — that is an Android policy, not a bug here.
 
 ```sh
 flutter pub get
-flutter test          # 23 tests: capture codec + page state machine
+flutter test          # the platform channel; the UI's tests are in packages/bmp_ui
 flutter build apk --release
 ```
 

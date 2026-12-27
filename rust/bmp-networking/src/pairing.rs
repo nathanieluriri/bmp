@@ -84,7 +84,7 @@ pub fn hub_establish(
         identity,
         device_id,
         hub_name,
-        "windows",
+        crate::PLATFORM,
         capabilities,
         rng,
     );

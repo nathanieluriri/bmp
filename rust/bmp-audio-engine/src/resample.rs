@@ -68,9 +68,8 @@ impl Resampler {
         let step = self.from as f64 / self.to as f64;
         let mut out = Vec::with_capacity((in_frames as f64 / step) as usize + channels);
 
-        // `pos` is relative to `padded`; when we prepended a frame, start one back.
-        let base_offset = if self.tail.len() == channels { 1.0 } else { 0.0 };
-        let mut p = self.pos + base_offset;
+        // `pos` counts from the frame that was just prepended.
+        let mut p = self.pos;
 
         while p + 1.0 <= pad_frames as f64 {
             let i = p as usize;
@@ -125,6 +124,25 @@ fn box_filter(data: &mut [f32], channels: usize, width: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_is_seamless_across_blocks() {
+        for (from, to) in [(44_100u32, 48_000u32), (48_000, 44_100)] {
+            let tone: Vec<f32> = (0..from / 2)
+                .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / from as f32).sin())
+                .collect();
+            let whole = Resampler::new(from, to).process(&tone, 1);
+            let mut r = Resampler::new(from, to);
+            let parts: Vec<f32> = tone.chunks(441).flat_map(|c| r.process(c, 1)).collect();
+            assert_eq!(whole.len(), parts.len(), "{from} to {to}");
+            let worst = whole
+                .iter()
+                .zip(&parts)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(worst < 1e-3, "{from} to {to}: jump of {worst}");
+        }
+    }
 
     fn mono(v: &[f32]) -> Vec<f32> {
         v.to_vec()

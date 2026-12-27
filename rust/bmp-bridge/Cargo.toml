@@ -24,6 +24,11 @@ flutter_rust_bridge = "=2.13.0"
 tokio = { workspace = true }
 log = { workspace = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+# Bare JNI types for the two audio threads Kotlin owns. Already in the lock file
+# through cpal.
+jni-sys = "0.3"
+
 [features]
 # Real output devices (cpal). The desktop receiver needs them, so they are on by
 # default and `windows/CMakeLists.txt` needs no flag. The Android sender is built
@@ -37,8 +42,6 @@ log = { workspace = true }
 device = ["bmp-audio-engine/device"]
 default = ["device"]
 
-[dev-dependencies]
-bmp-common = { workspace = true }
 
 # `flutter_rust_bridge`'s own macro tests a `cfg(frb_expand)` that only its crate
 # declares, so the consumer has to say the name is expected.

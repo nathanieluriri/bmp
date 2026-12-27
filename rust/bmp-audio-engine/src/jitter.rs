@@ -40,6 +40,9 @@ pub struct JitterReport {
     pub concealed_frames: u64,
 }
 
+/// How many refused packets in a row prove the sender has really moved on.
+const RESYNC_AFTER: u32 = 3;
+
 /// What one pull from the buffer produced.
 #[derive(Clone, Debug)]
 pub struct Pulled {
@@ -48,6 +51,9 @@ pub struct Pulled {
     pub ts_us: u64,
     /// `true` when the packet never arrived and this is concealment.
     pub concealed: bool,
+    /// `true` when audio before this block was skipped, so the caller must
+    /// smooth the splice.
+    pub spliced: bool,
     pub samples: Vec<f32>,
 }
 
@@ -67,6 +73,10 @@ pub struct JitterBuffer {
     carry: Vec<f32>,
     pub report: JitterReport,
     started: bool,
+    /// The head has been played up to, so anything behind it is late.
+    head_played: bool,
+    spliced: bool,
+    refused_run: u32,
 }
 
 impl JitterBuffer {
@@ -80,9 +90,7 @@ impl JitterBuffer {
         Self {
             channels: channels.max(1),
             frames_per_packet: FRAMES_PER_PACKET,
-            // A reorder window of at least the prefill depth: out-of-order
-            // arrivals land inside the buffer we are already willing to hold.
-            window: (packets_10ms.max(1) as usize * 2).max(4).min(max_packets),
+            window: max_packets.max(4),
             prefill_packets: packets_10ms.max(1) as usize,
             max_frames: max_packets * FRAMES_PER_PACKET * channels.max(1),
             packets: Default::default(),
@@ -91,6 +99,9 @@ impl JitterBuffer {
             carry: Vec::new(),
             report: JitterReport::default(),
             started: false,
+            head_played: false,
+            spliced: false,
+            refused_run: 0,
         }
     }
 
@@ -120,6 +131,58 @@ impl JitterBuffer {
         self.packets.len() >= self.prefill_packets || self.started
     }
 
+    /// Change the depth the next prefill waits for.
+    pub fn set_target_ms(&mut self, ms: u32) {
+        self.prefill_packets = ((ms.max(10) / 10) as usize).min(self.window);
+    }
+
+    /// Playback ran dry: build the full depth again before resuming. Resuming
+    /// on the first packet instead would underrun again on the next one.
+    pub fn rebuffer(&mut self) {
+        self.started = false;
+    }
+
+    /// Start even though the prefill is not complete, for a stream that stopped
+    /// short of it.
+    pub fn force_start(&mut self) {
+        if !self.packets.is_empty() {
+            self.start();
+        }
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+
+    fn start(&mut self) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        if let Some(&lowest) = self.packets.keys().next() {
+            if self.head_played && self.next_seq != Some(lowest) {
+                self.spliced = true;
+            }
+            self.next_seq = Some(lowest);
+        }
+    }
+
+    /// Drop the oldest `n` queued packets to bring the delay back down.
+    pub fn skip(&mut self, n: usize) -> usize {
+        let mut dropped = 0;
+        while dropped < n {
+            let Some((&seq, _)) = self.packets.iter().next() else { break };
+            self.packets.remove(&seq);
+            self.timestamps.remove(&seq);
+            self.next_seq = Some(seq + 1);
+            dropped += 1;
+        }
+        if dropped > 0 {
+            self.spliced = true;
+        }
+        dropped
+    }
+
     pub fn push(&mut self, seq: u64, ts_us: u64, pcm: Vec<f32>) -> Push {
         debug_assert_eq!(pcm.len() % self.channels, 0);
         if pcm.is_empty() {
@@ -127,7 +190,7 @@ impl JitterBuffer {
             return Push::Duplicate;
         }
         if let Some(next) = self.next_seq {
-            if seq < next && self.started {
+            if seq < next && self.head_played {
                 self.report.late += 1;
                 return Push::Late;
             }
@@ -148,8 +211,20 @@ impl JitterBuffer {
                 .max(next);
             if seq > highest + self.window as u64 - 1 {
                 self.report.too_far_ahead += 1;
-                return Push::TooFarAhead;
+                self.refused_run += 1;
+                if self.refused_run < RESYNC_AFTER {
+                    return Push::TooFarAhead;
+                }
+                // The sender kept counting through an outage. Refusing forever
+                // would leave the stream silent until a reconnect.
+                self.packets.clear();
+                self.timestamps.clear();
+                self.carry.clear();
+                self.next_seq = Some(seq);
+                self.started = false;
+                self.spliced = self.head_played;
             }
+            self.refused_run = 0;
         } else if self.packets.contains_key(&seq) {
             self.report.duplicates += 1;
             return Push::Duplicate;
@@ -168,6 +243,10 @@ impl JitterBuffer {
                 .unwrap_or(seq);
             self.packets.remove(&oldest);
             self.timestamps.remove(&oldest);
+            if self.next_seq.is_some_and(|n| n <= oldest) {
+                self.next_seq = Some(oldest + 1);
+                self.spliced = true;
+            }
             self.report.overflowed += 1;
         }
 
@@ -180,7 +259,7 @@ impl JitterBuffer {
                 // play in order.
                 self.next_seq = Some(self.packets.keys().min().copied().unwrap_or(seq));
             }
-            Some(next) if !self.started && seq < next => {
+            Some(next) if !self.head_played && seq < next => {
                 self.next_seq = Some(seq);
             }
             Some(_) => {}
@@ -206,16 +285,14 @@ impl JitterBuffer {
         if !self.ready() {
             return None;
         }
-        self.started = true;
+        self.start();
+        self.head_played = true;
 
         let mut out: Vec<f32> = Vec::with_capacity(want_samples);
         let mut head_seq = self.next_seq.unwrap_or(0);
-        // Timestamp of the first real packet emitted by this pull, used for the
-        // end-to-end latency estimate.
         let mut pull_ts: Option<u64> = None;
-        let mut had_concealment = false;
+        let mut concealed = false;
 
-        // Drain any remainder of a previously consumed packet first.
         if !self.carry.is_empty() {
             let take = self.carry.len().min(want_samples);
             out.extend_from_slice(&self.carry[..take]);
@@ -228,43 +305,25 @@ impl JitterBuffer {
                     pull_ts.get_or_insert(ts);
                 }
                 let need = want_samples - out.len();
-                if out.is_empty() {
-                    // Common case: the whole packet (or exactly what fits).
-                    if pcm.len() <= need {
-                        out = pcm;
-                    } else {
-                        out.extend_from_slice(&pcm[..need]);
-                        self.carry.extend_from_slice(&pcm[need..]);
-                    }
-                } else {
-                    let take = pcm.len().min(need);
-                    out.extend_from_slice(&pcm[..take]);
-                    if take < pcm.len() {
-                        self.carry.extend_from_slice(&pcm[take..]);
-                    }
-                }
+                let take = pcm.len().min(need);
+                out.extend_from_slice(&pcm[..take]);
+                self.carry.extend_from_slice(&pcm[take..]);
                 head_seq += 1;
                 continue;
             }
-            // Hole. If a later packet exists, the missing one is not merely
-            // delayed beyond our window: conceal it and move on.
-            let has_later = self.packets.keys().next().copied();
-            match has_later {
-                Some(lowest) if lowest > head_seq => {
-                    let gap = (lowest - head_seq) as usize;
-                    let frames = (gap * self.frames_per_packet).min(max_frames);
-                    let samples = frames * self.channels;
-                    if samples == 0 {
-                        break;
-                    }
-                    out.resize(out.len() + samples, 0.0);
-                    had_concealment = true;
-                    self.report.concealed_packets += gap as u64;
-                    self.report.concealed_frames += samples as u64;
-                    head_seq += gap as u64;
-                }
-                _ => break,
+            // Real audio already pulled goes out first, so `concealed` describes
+            // the whole block.
+            let hole = self.packets.keys().next().is_some_and(|&k| k > head_seq);
+            if !hole || !out.is_empty() {
+                break;
             }
+            let frames = self.frames_per_packet.min(max_frames);
+            out.resize(frames * self.channels, 0.0);
+            concealed = true;
+            self.report.concealed_packets += 1;
+            self.report.concealed_frames += frames as u64;
+            head_seq += 1;
+            break;
         }
 
         if out.is_empty() {
@@ -274,7 +333,8 @@ impl JitterBuffer {
         Some(Pulled {
             seq: head_seq,
             ts_us: pull_ts.unwrap_or(0),
-            concealed: had_concealment,
+            concealed,
+            spliced: std::mem::take(&mut self.spliced),
             samples: out,
         })
     }
@@ -286,6 +346,9 @@ impl JitterBuffer {
         self.next_seq = None;
         self.carry.clear();
         self.started = false;
+        self.head_played = false;
+        self.spliced = false;
+        self.refused_run = 0;
     }
 
     pub fn next_seq(&self) -> Option<u64> {
@@ -443,5 +506,55 @@ mod tests {
         let mut stereo = JitterBuffer::new(2, 10);
         stereo.push(0, 0, vec![0.5; FRAMES_PER_PACKET * 2]);
         assert_eq!(stereo.depth_frames(), FRAMES_PER_PACKET);
+    }
+
+    #[test]
+    fn running_dry_waits_for_the_full_depth_again() {
+        let mut jb = JitterBuffer::new(2, 40);
+        for i in 0..4u64 {
+            jb.push(i, 0, pcm(0.1));
+        }
+        for _ in 0..4 {
+            assert!(jb.pull(FRAMES_PER_PACKET).is_some());
+        }
+        assert!(jb.pull(FRAMES_PER_PACKET).is_none());
+        jb.rebuffer();
+        jb.push(4, 0, pcm(0.1));
+        assert!(jb.pull(FRAMES_PER_PACKET).is_none(), "one packet is not a buffer");
+        for i in 5..8u64 {
+            jb.push(i, 0, pcm(0.1));
+        }
+        assert!(jb.pull(FRAMES_PER_PACKET).is_some());
+    }
+
+    #[test]
+    fn a_sender_that_counted_through_an_outage_is_followed() {
+        let mut jb = JitterBuffer::new(2, 20);
+        jb.push(0, 0, pcm(0.1));
+        jb.push(1, 0, pcm(0.1));
+        jb.pull(FRAMES_PER_PACKET);
+        for seq in 500..510u64 {
+            jb.push(seq, 0, pcm(0.6));
+        }
+        let p = jb.pull(FRAMES_PER_PACKET).expect("stream must come back");
+        assert_eq!(p.samples[0], 0.6);
+        assert!(p.spliced);
+    }
+
+    #[test]
+    fn a_long_hole_after_a_stall_is_skipped_not_replayed_as_silence() {
+        let mut jb = JitterBuffer::new(2, 20);
+        for i in 0..2u64 {
+            jb.push(i, 0, pcm(0.1));
+        }
+        jb.pull(FRAMES_PER_PACKET);
+        jb.pull(FRAMES_PER_PACKET);
+        jb.rebuffer();
+        for i in 20..24u64 {
+            jb.push(i, 0, pcm(0.5));
+        }
+        let p = jb.pull(FRAMES_PER_PACKET).unwrap();
+        assert!(!p.concealed);
+        assert_eq!(p.samples[0], 0.5);
     }
 }

@@ -268,6 +268,7 @@ dependencies = [
  "bmp-common",
  "bmp-networking",
  "flutter_rust_bridge",
+ "jni-sys 0.3.1",
  "log",
  "tokio",
 ]

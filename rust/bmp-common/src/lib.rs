@@ -21,8 +21,8 @@ pub use pcm::{
     PcmFormat, SampleFormat,
 };
 pub use protocol::{
-    decode_header, encode_header, encode_packet, CodecId, Header, Hello, MsgKind, PairConfirm,
-    Reader, Ready, RejectReason, Stats, Writer, CAP_ENCRYPTION, CAP_OPUS, CAP_PCM_S16,
+    decode_header, encode_header, encode_packet, foreign_version, pack_frames, restamp_version,
+    unpack_frames, CodecId, Control, Header, Hello, MediaCommand, MsgKind, PairConfirm, Reader, Ready, RejectReason, Stats, Writer, CAP_ENCRYPTION, CAP_OPUS, CAP_PCM_S16,
     FLAG_CODEC_MASK, FLAG_ENCRYPTED, FLAG_MARKER, FLAG_STREAM_END, HEADER_LEN,
 };
 pub use security::{

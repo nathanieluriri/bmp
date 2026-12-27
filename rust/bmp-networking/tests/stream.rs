@@ -467,6 +467,82 @@ async fn a_live_reconnect_reuses_the_slot_and_flushes_stale_audio() {
 }
 
 #[tokio::test]
+async fn a_replayed_hello_cannot_take_over_a_live_stream() {
+    // A Hello travels in the clear, so anyone on the network can record one and send
+    // it again. Only a peer that then proves it holds the session key may replace a
+    // stream that is playing.
+    let (hub, eng) = spawn("replay", auto(0)).await;
+    let id = Identity::from_label("phone-replay");
+    let mut phone = sender(hub.addr().unwrap(), "replay", Duration::from_secs(5)).await;
+    phone.connect(&id, DeviceId(PHONE), None).await.expect("pair");
+    for b in &blocks(&tone(100, 440.0)) {
+        phone.send_pcm(b).await.expect("send");
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let before = hub.peer_for(PHONE).expect("live");
+
+    let (_, recorded) = bmp_networking::pairing::source_hello(
+        &id,
+        DeviceId(PHONE),
+        "Pixel 8",
+        "android",
+        bmp_networking::CAPABILITIES,
+        &mut rand::thread_rng(),
+    );
+    let attacker: SocketAddr = "127.0.0.1:55998".parse().unwrap();
+    for _ in 0..3 {
+        hub.handle_packet(&recorded, attacker);
+    }
+
+    let after = hub.peer_for(PHONE).expect("still live");
+    assert_eq!(after.addr, before.addr, "the stream must not follow the attacker");
+    assert!(after.accepted && after.token_ok, "{after:?}");
+    for b in &blocks(&tone(300, 440.0)) {
+        phone.send_pcm(b).await.expect("send");
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(loud(&render(&eng, 200)), "the phone must still be heard");
+}
+
+#[tokio::test]
+async fn a_replayed_ping_cannot_move_the_hub_to_another_address() {
+    let (hub, _eng) = spawn("ping", auto(0)).await;
+    let id = Identity::from_label("phone-ping");
+    let tap = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let hub_addr = hub.addr().unwrap();
+    let mut phone = sender(tap.local_addr().unwrap(), "ping", Duration::from_secs(5)).await;
+    let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        let mut source = None;
+        while let Ok((n, from)) = tap.recv_from(&mut buf).await {
+            let to = if from == hub_addr {
+                source
+            } else {
+                source = Some(from);
+                log.lock().unwrap().push(buf[..n].to_vec());
+                Some(hub_addr)
+            };
+            if let Some(to) = to {
+                let _ = tap.send_to(&buf[..n], to).await;
+            }
+        }
+    });
+    phone.connect(&id, DeviceId(PHONE), None).await.expect("pair");
+    phone.keepalive().await.expect("ping");
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let before = hub.peer_for(PHONE).expect("live").addr;
+
+    let recorded = seen.lock().unwrap().clone();
+    assert!(recorded.len() >= 3, "hello, confirm and ping");
+    for p in &recorded {
+        hub.handle_packet(p, "127.0.0.1:55997".parse().unwrap());
+    }
+    assert_eq!(hub.peer_for(PHONE).expect("live").addr, before);
+}
+
+#[tokio::test]
 async fn a_silent_source_is_timed_out_and_can_come_back() {
     // The Wi-Fi died without a goodbye: the hub must notice and free the slot,
     // otherwise the next reconnect is stuck behind a ghost.

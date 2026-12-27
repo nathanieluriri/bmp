@@ -1,5 +1,5 @@
 name: bmp_mobile
-description: "BMP sender for Android: captures media audio and streams it to a BMP hub on the LAN."
+description: "BMP for Android: sends this phone's audio to another device, or plays what others send."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -34,6 +34,8 @@ dependencies:
   # The Dart half of the Rust engine: pairing, encoding, metering.
   bmp_bridge:
     path: ../../packages/bmp_bridge
+  bmp_ui:
+    path: ../../packages/bmp_ui
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.

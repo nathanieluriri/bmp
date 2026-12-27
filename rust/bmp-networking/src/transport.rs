@@ -29,6 +29,9 @@ impl UdpLink {
     /// Bind for a hub (fixed port, so mDNS can advertise it) or a source (port 0).
     pub async fn bind(addr: SocketAddr) -> BmpResult<Self> {
         let socket = UdpSocket::bind(addr).await?;
+        // Expedited forwarding: Wi-Fi maps it to the voice queue, which gets the
+        // air ahead of downloads. A network that ignores it costs nothing.
+        let _ = socket.set_tos_v4(0xB8);
         Ok(Self::new(socket))
     }
 
@@ -64,6 +67,21 @@ impl UdpLink {
             )));
         }
         Ok(self.socket.send_to(packet, target).await?)
+    }
+
+    /// Send the same datagram several times, spread out so one burst of
+    /// interference cannot take every copy. The receiver drops the repeats.
+    pub fn send_repeated(&self, packet: Vec<u8>, target: SocketAddr) {
+        let _ = self.socket.try_send_to(&packet, target);
+        let socket = self.socket.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                for gap in [15u64, 45, 140] {
+                    tokio::time::sleep(std::time::Duration::from_millis(gap)).await;
+                    let _ = socket.send_to(&packet, target).await;
+                }
+            });
+        }
     }
 
     /// Receive one datagram into `buf`, returning the payload length and peer.

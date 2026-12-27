@@ -12,7 +12,7 @@
 
 use crate::devices::DeviceInfo;
 use crate::wav::WavData;
-use bmp_common::{BmpError, BmpResult, PcmFormat, SampleFormat, FRAMES_PER_PACKET};
+use bmp_common::{BmpError, BmpResult, PcmFormat, FRAMES_PER_PACKET};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -337,6 +337,85 @@ impl AudioSink for FileSink {
 }
 
 // ---------------------------------------------------------------------------
+// HostSink
+// ---------------------------------------------------------------------------
+
+/// A sink whose clock lives outside Rust: the host asks for each block. Android
+/// uses it from an `AudioTrack` thread, whose blocking write is the clock.
+pub struct HostSink {
+    format: PcmFormat,
+    stream: Arc<Mutex<Option<Box<dyn RenderStream>>>>,
+    counters: Arc<SinkCounters>,
+}
+
+/// The host's end of a [`HostSink`].
+#[derive(Clone)]
+pub struct HostPull {
+    stream: Arc<Mutex<Option<Box<dyn RenderStream>>>>,
+    counters: Arc<SinkCounters>,
+}
+
+impl HostPull {
+    /// Fill `out` (interleaved stereo). `false` once the engine has stopped.
+    pub fn render(&self, out: &mut [f32]) -> bool {
+        out.fill(0.0);
+        let mut stream = self.stream.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(s) = stream.as_mut() else {
+            return false;
+        };
+        let frames = out.len() / s.channels();
+        s.fill(out);
+        self.counters.note_block(frames, frames);
+        true
+    }
+}
+
+impl HostSink {
+    pub fn new(format: PcmFormat) -> (Self, HostPull) {
+        let stream = Arc::new(Mutex::new(None));
+        let counters = SinkCounters::new();
+        let pull = HostPull {
+            stream: stream.clone(),
+            counters: counters.clone(),
+        };
+        (Self { format, stream, counters }, pull)
+    }
+
+    fn set(&self, stream: Option<Box<dyn RenderStream>>) {
+        self.counters.set_running(stream.is_some());
+        *self.stream.lock().unwrap_or_else(|p| p.into_inner()) = stream;
+    }
+}
+
+impl AudioSink for HostSink {
+    fn format(&self) -> PcmFormat {
+        self.format
+    }
+
+    fn device_name(&self) -> String {
+        "This device".into()
+    }
+
+    fn counters(&self) -> Arc<SinkCounters> {
+        self.counters.clone()
+    }
+
+    fn paces_realtime(&self) -> bool {
+        false
+    }
+
+    fn start(&mut self, stream: Box<dyn RenderStream>) -> BmpResult<()> {
+        self.set(Some(stream));
+        Ok(())
+    }
+
+    fn stop(&mut self) -> BmpResult<()> {
+        self.set(None);
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // NullSink
 // ---------------------------------------------------------------------------
 
@@ -546,8 +625,8 @@ mod cpal_sink {
                     sample_rate: rate,
                     channels,
                     format: match wire {
-                        Wire::F32 => SampleFormat::F32,
-                        Wire::I16 => SampleFormat::S16Le,
+                        Wire::F32 => bmp_common::SampleFormat::F32,
+                        Wire::I16 => bmp_common::SampleFormat::S16Le,
                     },
                 },
                 wire,
@@ -700,7 +779,7 @@ mod tests {
     }
 
     fn fmt(rate: u32) -> PcmFormat {
-        PcmFormat::new(rate, 2, SampleFormat::F32).unwrap()
+        PcmFormat::new(rate, 2, bmp_common::SampleFormat::F32).unwrap()
     }
 
     #[test]
