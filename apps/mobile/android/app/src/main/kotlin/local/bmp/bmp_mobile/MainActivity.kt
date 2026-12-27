@@ -2,9 +2,12 @@ package local.bmp.bmp_mobile
 
 import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -28,6 +31,7 @@ class MainActivity : FlutterActivity() {
         private const val CONSENT = 4711
         private const val NOTIFICATIONS = 4712
         private const val MICROPHONE = 4713
+        private const val ASK_NOTIFICATION = 48092
 
         private var channel: MethodChannel? = null
         private var current: MainActivity? = null
@@ -55,6 +59,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private var multicast: WifiManager.MulticastLock? = null
+
+    private var onScreen = false
+
+    /// A device waiting to be allowed, and its code. The app shows its own card,
+    /// so the notification only appears while the app is out of sight.
+    private var asking = "" to ""
 
     private var splashGone = false
     private var waitingForSplash: MethodChannel.Result? = null
@@ -135,6 +145,18 @@ class MainActivity : FlutterActivity() {
             }
             "stopHub" -> {
                 stopService(Intent(this, HubService::class.java))
+                ask("", "")
+                result.success(null)
+            }
+            "hubNews" -> {
+                val news = call.arguments as? Map<*, *>
+                val names = (news?.get("playing") as? List<*>).orEmpty().filterIsInstance<String>()
+                HubService.running?.show(names, news?.get("held") == true)
+                ask(news?.get("asking") as? String ?: "", news?.get("code") as? String ?: "")
+                result.success(null)
+            }
+            "sendingTo" -> {
+                CaptureService.running?.showTarget(call.arguments as? String ?: "")
                 result.success(null)
             }
             "multicast" -> {
@@ -238,6 +260,56 @@ class MainActivity : FlutterActivity() {
                 .setAction(CaptureService.ACTION_BEGIN)
                 .putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode)
                 .putExtra(CaptureService.EXTRA_DATA, data),
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        onScreen = true
+        showAsk()
+    }
+
+    override fun onPause() {
+        onScreen = false
+        showAsk()
+        super.onPause()
+    }
+
+    private fun ask(name: String, code: String) {
+        if (asking != name to code) {
+            asking = name to code
+            showAsk()
+        }
+    }
+
+    private fun showAsk() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val (name, code) = asking
+        if (onScreen || name.isEmpty()) {
+            return manager.cancel(ASK_NOTIFICATION)
+        }
+        notificationChannels()
+        val spaced = if (code.length == 6) "${code.take(3)} ${code.drop(3)}" else code
+        val hidden = Notification.Builder(this, ASK_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_bmp)
+            .setContentTitle("A device wants to play here")
+            .setContentText("Open BMP to answer")
+            .build()
+        manager.notify(
+            ASK_NOTIFICATION,
+            Notification.Builder(this, ASK_CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_bmp)
+                .setLargeIcon(Icon.createWithResource(this, R.drawable.notify_art))
+                .setColor(getColor(R.color.accent))
+                .setContentTitle("Let $name play here?")
+                .setContentText("Allow it only if its screen shows $spaced. Tap to answer.")
+                .setStyle(Notification.BigTextStyle())
+                .setContentIntent(openApp())
+                .setAutoCancel(true)
+                .setTimeoutAfter(120_000)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(hidden)
+                .build(),
         )
     }
 
