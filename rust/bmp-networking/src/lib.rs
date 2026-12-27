@@ -1,9 +1,10 @@
 //! # bmp-networking
 //!
-//! The Wi-Fi half of BMP. Everything that crosses the air between an Android
-//! source and the Windows hub lives here: the UDP transport, mDNS discovery, the
-//! pairing state machine, the wire codecs, and the two roles — [`Hub`] (receive
-//! side, feeds the audio engine) and [`Sender`] (send side, takes captured audio).
+//! The Wi-Fi half of BMP. Everything that crosses the air between
+//! a source and a hub lives here: the UDP transport, discovery, the pairing state
+//! machine, the wire codecs, and the two roles: [`Hub`] (receive side, feeds the
+//! audio engine) and [`Uplink`] (send side, takes captured audio). Either role runs
+//! on either platform.
 //!
 //! Design rules, in order of how much they cost to break:
 //!
@@ -26,12 +27,13 @@ pub mod hub;
 pub mod pairing;
 pub mod sender;
 pub mod transport;
+pub mod uplink;
 
 pub use codec::{select_codec, BlockCodec, PcmS16Codec, MAX_DATAGRAM_BYTES};
 #[cfg(feature = "opus")]
 pub use codec::OpusCodec;
 pub use discovery::{
-    build_announce, build_goodbye, build_query, hub_info, hubs_from_message, parse, DiscoveredHub,
+    broadcast_browse, build_announce, build_goodbye, build_query, hub_info, hubs_from_message, parse, DiscoveredHub,
     Message, MDNS_GROUP_V4, MDNS_PORT,
 };
 pub use bmp_common::HubInfo;
@@ -39,6 +41,14 @@ pub use hub::{EngineSink, Hub, HubConfig, HubPeer, HubStats, SourceSink};
 pub use pairing::{HubEstablished, Negotiated};
 pub use sender::{into_blocks, Sender, SenderConfig, SenderState, SenderStats};
 pub use transport::{PeerKey, UdpLink};
+pub use uplink::{Uplink, UplinkState};
+
+/// What this device calls itself in the handshake.
+pub const PLATFORM: &str = if cfg!(target_os = "android") {
+    "android"
+} else {
+    "windows"
+};
 
 /// The capabilities this build advertises. PCM S16 and encryption are always on;
 /// Opus is only advertised when it was actually compiled in, so a hub can see the

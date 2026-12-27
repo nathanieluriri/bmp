@@ -468,6 +468,7 @@ impl<'a> Handshake<'a> {
         Ok(Session {
             session_id,
             stream_id: 1,
+            we_are_source,
             key,
             confirm_key,
             sas_code,
@@ -542,6 +543,7 @@ pub const AAD_LEN: usize = 30;
 pub struct Session {
     pub session_id: u32,
     pub stream_id: u32,
+    we_are_source: bool,
     key: [u8; 32],
     confirm_key: [u8; 32],
     /// 6 digit code to display on both devices.
@@ -592,16 +594,23 @@ impl Session {
             .map_err(|_| BmpError::Pairing("session key length invalid".into()))
     }
 
-    fn nonce(&self, seq: u64) -> GcmNonce {
+    /// Both ends share one key, and audio and each control kind count their own
+    /// sequence, so direction and kind are part of the nonce. Without them two
+    /// different messages would meet under one nonce, which breaks AES-GCM.
+    fn nonce(&self, from_source: bool, kind: u8, seq: u64) -> GcmNonce {
         let mut n = [0u8; 12];
         n[0..4].copy_from_slice(&self.session_id.to_be_bytes());
         n[4..12].copy_from_slice(&seq.to_be_bytes());
+        n[4] = kind | if from_source { 0x80 } else { 0 };
         GcmNonce::clone_from_slice(&n)
     }
 
     /// Seal a payload into a complete datagram. The header is AAD, so the
     /// sequence number cannot be altered without detection.
     pub fn seal(&self, mut header: Header, plaintext: &[u8]) -> BmpResult<Vec<u8>> {
+        if header.seq >> 56 != 0 {
+            return Err(BmpError::Protocol("sequence number exhausted"));
+        }
         header.session = self.session_id;
         header.flags |= FLAG_ENCRYPTED;
         header.payload_len = plaintext.len() as u16;
@@ -616,7 +625,7 @@ impl Session {
         let ct = self
             .cipher()?
             .encrypt(
-                &self.nonce(header.seq),
+                &self.nonce(self.we_are_source, header.kind, header.seq),
                 Payload {
                     msg: plaintext,
                     aad: &hdr[0..AAD_LEN],
@@ -637,6 +646,9 @@ impl Session {
         if header.session != self.session_id {
             return Err(BmpError::UnknownKeyId(header.session));
         }
+        if header.seq >> 56 != 0 {
+            return Err(BmpError::Protocol("sequence number exhausted"));
+        }
         let end = HEADER_LEN + header.payload_len as usize;
         if end > packet.len() {
             return Err(BmpError::Protocol("payload truncated"));
@@ -644,7 +656,7 @@ impl Session {
         let pt = self
             .cipher()?
             .decrypt(
-                &self.nonce(header.seq),
+                &self.nonce(!self.we_are_source, header.kind, header.seq),
                 Payload {
                     msg: &packet[HEADER_LEN..end],
                     aad: &packet[0..AAD_LEN],

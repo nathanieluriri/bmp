@@ -545,3 +545,63 @@ fn control_packets_are_routed_by_kind() {
     assert!(MsgKind::PairConfirm.is_control());
     assert!(!MsgKind::Audio.is_control());
 }
+
+#[test]
+fn directions_and_kinds_never_share_a_nonce() {
+    // Same key, same sequence number, same plaintext: only the direction or the
+    // kind differs. Equal ciphertext would mean the nonce was reused.
+    let (s, h) = pair(&identity(90), &identity(91));
+    let body = |w: Vec<u8>| w[HEADER_LEN..].to_vec();
+    let mut audio = Header::new(MsgKind::Audio, 1);
+    audio.seq = 1;
+    let mut control = Header::new(MsgKind::Control, 1);
+    control.seq = 1;
+    let a = body(s.seal(audio, b"same plaintext").unwrap());
+    let b = body(h.seal(audio, b"same plaintext").unwrap());
+    let c = body(s.seal(control, b"same plaintext").unwrap());
+    assert_ne!(a[..14], b[..14]);
+    assert_ne!(a[..14], c[..14]);
+}
+
+#[test]
+fn a_packet_reflected_to_its_sender_is_refused() {
+    let (s, h) = pair(&identity(92), &identity(93));
+    let mut hdr = Header::new(MsgKind::Goodbye, 1);
+    hdr.seq = 4;
+    let wire = s.seal(hdr, b"").unwrap();
+    assert!(s.open(&wire).is_err());
+    assert!(h.open(&wire).is_ok());
+}
+
+#[test]
+fn redundant_frames_carry_their_own_sequence_numbers() {
+    let p = bmp_common::pack_frames([&b"aa"[..], b"b", b"cccc"]);
+    let got = bmp_common::unpack_frames(9, &p).unwrap();
+    assert_eq!(got, vec![(7, &b"aa"[..]), (8, b"b"), (9, b"cccc")]);
+    assert!(bmp_common::unpack_frames(1, &p).is_err(), "frame before the first");
+    assert!(bmp_common::unpack_frames(9, &p[..5]).is_err(), "truncated");
+    assert!(bmp_common::unpack_frames(9, &[]).is_err());
+}
+
+#[test]
+fn controls_survive_the_wire_and_unknown_ones_are_refused() {
+    use bmp_common::{Control, MediaCommand};
+    for c in [
+        Control::Paused { resume_at: 77 },
+        Control::Media(MediaCommand::Next),
+    ] {
+        let mut w = Writer::new();
+        c.write(&mut w);
+        assert_eq!(Control::read(&mut Reader::new(&w.finish())).unwrap(), c);
+    }
+    assert!(Control::read(&mut Reader::new(&[9; 9])).is_err());
+}
+
+#[test]
+fn an_older_peer_is_recognised_and_can_be_answered() {
+    let ours = bmp_common::encode_packet_plain(&Header::new(MsgKind::Reject, 0), &[4, 2]);
+    assert_eq!(bmp_common::foreign_version(&ours), None);
+    let old = bmp_common::restamp_version(ours, 1);
+    assert_eq!(bmp_common::foreign_version(&old), Some(1));
+    assert!(bmp_common::decode_header(&old).is_err());
+}

@@ -11,12 +11,14 @@
 //! therefore tested) without any socket at all.
 
 use crate::codec::{self, select_codec, BlockCodec};
+use crate::discovery::{announce_reply, hub_info, is_discover};
 use crate::pairing::{check_confirm, hub_establish, ready_packet, reject_packet, seal_control};
 use crate::transport::{PeerKey, UdpLink};
 use bmp_audio_engine::{AudioEngine, SourceEndpoint};
 use bmp_common::{
-    decode_header, BmpError, BmpResult, CodecId, DeviceId, Header, Hello, Identity, MsgKind,
-    PeerRecord, PeerStore, Reader, RejectReason, Session, Stats, DEFAULT_PORT, FRAMES_PER_PACKET,
+    decode_header, foreign_version, restamp_version, unpack_frames, BmpError, BmpResult, CodecId,
+    Control, DeviceId, Header, Hello, Identity, MediaCommand, MsgKind, PeerRecord, PeerStore,
+    Reader, RejectReason, Session, Stats, Writer, DEFAULT_PORT, FRAMES_PER_PACKET,
     SOURCE_STALE_MS, STANDARD_CHANNELS,
 };
 use std::collections::HashMap;
@@ -60,7 +62,7 @@ impl Default for HubConfig {
             name: "BMP Hub".into(),
             max_sources: 4,
             buffer_ms: bmp_common::DEFAULT_BUFFER_MS,
-            max_bitrate: 128_000,
+            max_bitrate: 256_000,
             require_pairing: true,
             pending_ttl: Duration::from_secs(60),
             drop_after: Duration::from_millis(SOURCE_STALE_MS * 4),
@@ -104,16 +106,22 @@ pub trait SourceSink: Send + Sync {
     fn endpoint(&self, id: u32) -> Option<Arc<SourceEndpoint>>;
     /// Release the slot. Windows keeps playing its own audio either way.
     fn detach(&self, id: u32);
+    /// Called a few times a second, for upkeep such as following the output device.
+    fn maintain(&self) {}
 }
 
 /// A [`SourceSink`] backed by the real engine.
 pub struct EngineSink {
     engine: Arc<Mutex<AudioEngine>>,
+    reopening: Arc<AtomicBool>,
 }
 
 impl EngineSink {
     pub fn new(engine: Arc<Mutex<AudioEngine>>) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            reopening: Arc::default(),
+        }
     }
 
     pub fn engine(&self) -> &Arc<Mutex<AudioEngine>> {
@@ -142,6 +150,23 @@ impl SourceSink for EngineSink {
         if let Ok(mut e) = self.engine.lock() {
             e.remove_source(id);
         }
+    }
+
+    fn maintain(&self) {
+        let changed = self.engine.try_lock().is_ok_and(|e| e.output_changed());
+        if !changed || self.reopening.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // Opening a device can take a noticeable fraction of a second.
+        let (engine, busy) = (self.engine.clone(), self.reopening.clone());
+        std::thread::spawn(move || {
+            if let Ok(mut e) = engine.lock() {
+                if let Err(e) = e.reopen_output() {
+                    log::warn!("bmp hub: cannot reopen the output: {e}");
+                }
+            }
+            busy.store(false, Ordering::Release);
+        });
     }
 }
 
@@ -191,6 +216,8 @@ pub struct HubStats {
     pub bytes: u64,
     pub auth_failures: u64,
     pub rejected: u64,
+    /// Connection attempts from devices running an incompatible BMP version.
+    pub outdated: u64,
     pub port: u16,
 }
 
@@ -218,6 +245,104 @@ struct Slot {
     auth_failures: u64,
     last_seq: Option<u64>,
     stats: Option<Stats>,
+    endpoint: Option<Arc<SourceEndpoint>>,
+    /// Next frame the decoder expects. Opus carries state from frame to frame, so
+    /// frames go through it strictly in order.
+    next_frame: Option<u64>,
+    paused_until: Option<u64>,
+    control_out: u64,
+    control_in: u64,
+    /// The Hello that opened this session and its answers, repeated verbatim when
+    /// the source retries because one of them was lost.
+    hello: Vec<u8>,
+    ack: Vec<u8>,
+    ready: Option<Vec<u8>>,
+}
+
+/// Longest gap filled by the codec's own guess. Past this it only drones.
+const MAX_CONCEAL: u64 = 5;
+
+impl Slot {
+    fn next_control(&mut self) -> u64 {
+        self.control_out += 1;
+        self.control_out
+    }
+
+    fn on_audio(&mut self, h: &Header, payload: &[u8]) {
+        if let Some(at) = self.paused_until {
+            if h.seq < at {
+                return;
+            }
+            self.paused_until = None;
+            self.next_frame = Some(at);
+            if let Some(ep) = &self.endpoint {
+                ep.set_paused(false);
+                // Playing again on the source is a request to hear it.
+                ep.handle.set_held(false);
+            }
+        }
+        let Some(ep) = self.endpoint.clone() else { return };
+        ep.handle.set_streaming(true);
+        let n = FRAMES_PER_PACKET * STANDARD_CHANNELS as usize;
+        let mut pcm = vec![0.0f32; n];
+        if !self.decoder.redundant() {
+            match self.decoder.decode(payload, &mut pcm) {
+                Ok(got) => {
+                    ep.feed(h.seq, h.ts_us, &pcm[..got * STANDARD_CHANNELS as usize]);
+                }
+                Err(e) => log::debug!("bmp hub: bad audio {}: {e}", h.seq),
+            }
+            return;
+        }
+        let Ok(frames) = unpack_frames(h.seq, payload) else {
+            return;
+        };
+        for (seq, data) in frames {
+            let next = self.next_frame.unwrap_or(seq);
+            if seq < next {
+                continue;
+            }
+            let gap = seq - next;
+            if gap > 0 {
+                if gap <= MAX_CONCEAL {
+                    for missing in next..seq {
+                        if self.decoder.conceal(&mut pcm) {
+                            ep.feed(missing, 0, &pcm);
+                        }
+                    }
+                }
+                ep.handle.note_lost(gap);
+            }
+            self.next_frame = Some(seq + 1);
+            match self.decoder.decode(data, &mut pcm) {
+                Ok(got) => {
+                    // Only the newest frame's timestamp says anything about the link.
+                    let ts = if seq == h.seq { h.ts_us } else { 0 };
+                    ep.feed(seq, ts, &pcm[..got * STANDARD_CHANNELS as usize]);
+                    if seq != h.seq {
+                        ep.handle.note_recovered(1);
+                    }
+                }
+                Err(e) => log::debug!("bmp hub: bad audio {seq}: {e}"),
+            }
+        }
+    }
+
+    fn on_control(&mut self, h: &Header, payload: &[u8]) {
+        if h.seq <= self.control_in {
+            return;
+        }
+        self.control_in = h.seq;
+        if let Ok(Control::Paused { resume_at }) = Control::read(&mut Reader::new(payload)) {
+            if self.last_seq.is_some_and(|s| s >= resume_at) {
+                return; // the source has already resumed
+            }
+            self.paused_until = Some(resume_at);
+            if let Some(ep) = &self.endpoint {
+                ep.set_paused(true);
+            }
+        }
+    }
 }
 
 /// Commands from the UI thread into the receive loop.
@@ -225,6 +350,7 @@ enum Command {
     Accept([u8; 8]),
     Deny([u8; 8]),
     Disconnect([u8; 8]),
+    Media([u8; 8], MediaCommand),
 }
 
 #[derive(Default)]
@@ -236,6 +362,7 @@ struct Inner {
     bytes: u64,
     auth_failures: u64,
     rejected: u64,
+    outdated: u64,
 }
 
 struct Pending {
@@ -340,6 +467,23 @@ impl Hub {
         let _ = self.tx.send(Command::Disconnect(device_id));
     }
 
+    /// Pause or resume one device from here. Sound stops at once on this side; the
+    /// device is also asked to pause its player, so nothing plays on unheard.
+    pub fn hold(&self, device_id: [u8; 8], on: bool) {
+        if let Ok(inner) = self.inner.lock() {
+            let slot = inner.slots.iter().find(|s| s.info.device_id == device_id);
+            if let Some(ep) = slot.and_then(|s| s.endpoint.as_ref()) {
+                ep.handle.set_held(on);
+            }
+        }
+        self.media(device_id, if on { MediaCommand::Pause } else { MediaCommand::Play });
+    }
+
+    /// Press a media key on the sending device.
+    pub fn media(&self, device_id: [u8; 8], command: MediaCommand) {
+        let _ = self.tx.send(Command::Media(device_id, command));
+    }
+
     /// Remove a device from the trust store ("forget this device").
     pub fn forget(&self, device_id: [u8; 8]) -> BmpResult<bool> {
         let removed = {
@@ -385,9 +529,9 @@ impl Hub {
                 audio_packets: s.audio_packets,
                 bytes: s.bytes,
                 auth_failures: s.auth_failures,
-                frames_in: self
-                    .sink
-                    .endpoint(s.source_id)
+                frames_in: s
+                    .endpoint
+                    .as_ref()
                     .map(|e| e.handle.snapshot().frames_in)
                     .unwrap_or(0),
                 last_seq: s.last_seq,
@@ -432,6 +576,7 @@ impl Hub {
             bytes: inner.bytes,
             auth_failures: inner.auth_failures,
             rejected: inner.rejected,
+            outdated: inner.outdated,
             port: self.port(),
         }
     }
@@ -463,9 +608,11 @@ impl Hub {
         // Say goodbye so a phone shows "hub closed" instead of waiting to time out.
         // Everything happens inside one lock scope: `Session` is not cloneable (it
         // zeroises on drop), and `try_send` never awaits.
-        if let Ok(inner) = self.inner.lock() {
-            for s in inner.slots.iter() {
-                if let Ok(p) = seal_control(&s.session, MsgKind::Goodbye, s.stream_id, 1, b"") {
+        if let Ok(mut inner) = self.inner.lock() {
+            for s in inner.slots.iter_mut() {
+                let seq = s.next_control();
+                if let Ok(p) = seal_control(&s.session, MsgKind::Goodbye, s.stream_id, seq, b"") {
+                    self.send(p.clone(), s.key.addr);
                     self.send(p, s.key.addr);
                 }
             }
@@ -506,17 +653,58 @@ impl Hub {
 
     fn on_datagram(&self, bytes: &[u8], from: SocketAddr) {
         let Ok(header) = decode_header(bytes) else {
-            return; // not BMP, or a corrupt header: the CRC already rejected it
+            if let Some(version) = foreign_version(bytes) {
+                if bytes[3] == MsgKind::Hello as u8 {
+                    let p = reject_packet(RejectReason::VersionMismatch, 0);
+                    self.send(restamp_version(p, version), from);
+                    if let Ok(mut i) = self.inner.lock() {
+                        i.outdated += 1;
+                    }
+                }
+            }
+            return;
         };
         if let Ok(mut i) = self.inner.lock() {
             i.packets += 1;
             i.bytes += bytes.len() as u64;
         }
         match MsgKind::from_u8(header.kind) {
-            Ok(MsgKind::Hello) => self.on_hello(bytes, from, &header),
+            Ok(MsgKind::Hello) => {
+                if !self.repeat_answer(bytes, from) {
+                    self.on_hello(bytes, from, &header);
+                }
+            }
+            Ok(MsgKind::Discover) => {
+                if is_discover(bytes) {
+                    let info = hub_info(
+                        &self.cfg.name,
+                        bmp_common::VERSION,
+                        &self.fingerprint(),
+                        self.port(),
+                    );
+                    self.send(announce_reply(&info), from);
+                }
+            }
+            Ok(MsgKind::Announce) => {}
             Ok(kind) => self.on_sealed(kind, bytes, from),
             Err(_) => {}
         }
+    }
+
+    /// A Hello we already answered means the answer was lost: send it again rather
+    /// than starting over and throwing away the session the source may be using.
+    fn repeat_answer(&self, hello: &[u8], from: SocketAddr) -> bool {
+        let Ok(inner) = self.inner.lock() else {
+            return false;
+        };
+        let Some(slot) = inner.slots.iter().find(|s| s.hello == hello) else {
+            return false;
+        };
+        self.send(slot.ack.clone(), from);
+        if let Some(r) = &slot.ready {
+            self.send(r.clone(), from);
+        }
+        true
     }
 
     fn on_hello(&self, bytes: &[u8], from: SocketAddr, header: &Header) {
@@ -601,6 +789,7 @@ impl Hub {
                 // stream (acceptance criterion 7).
                 if let Some(ep) = self.sink.endpoint(id) {
                     ep.reset();
+                    ep.set_paused(false);
                     ep.handle.set_streaming(false);
                 }
                 (id, true)
@@ -670,6 +859,14 @@ impl Hub {
             auth_failures: 0,
             last_seq: None,
             stats: None,
+            endpoint: self.sink.endpoint(source_id),
+            next_frame: None,
+            paused_until: None,
+            control_out: 0,
+            control_in: 0,
+            hello: bytes.to_vec(),
+            ack: est.ack.clone(),
+            ready: None,
         };
         let sas = slot.session.sas_display();
         let send_now = slot.accepted;
@@ -761,10 +958,24 @@ impl Hub {
                 return;
             };
             // The peer may have moved (roaming, DHCP renewal): follow it.
-            slot.key = PeerKey::new(from, dev);
+            // Only a packet newer than any before proves that, not a replayed one.
+            if kind != MsgKind::Audio || slot.last_seq.is_none_or(|p| h.seq > p) {
+                slot.key = PeerKey::new(from, dev);
+            }
             slot.last_rx = Instant::now();
             slot.packets += 1;
             match kind {
+                MsgKind::PairConfirm if slot.token_ok => {
+                    // The source is still waiting: its Ready was lost, or nobody has
+                    // pressed Allow yet.
+                    if let Some(r) = &slot.ready {
+                        self.send(r.clone(), from);
+                    } else if slot.accepted {
+                        ready_now = true;
+                    } else if let Some(p) = inner.pending.get_mut(&dev) {
+                        p.established_at = Instant::now();
+                    }
+                }
                 MsgKind::PairConfirm => {
                     if check_confirm(&slot.session, &payload).unwrap_or(false) {
                         slot.token_ok = true;
@@ -800,26 +1011,21 @@ impl Hub {
                         // Unapproved or mis-routed: no audio reaches the speakers.
                         return;
                     }
-                    let n = FRAMES_PER_PACKET * STANDARD_CHANNELS as usize;
-                    let mut pcm = vec![0.0f32; n];
-                    match slot.decoder.decode(&payload, &mut pcm) {
-                        Ok(got) => {
-                            pcm.truncate(got * STANDARD_CHANNELS as usize);
-                            if let Some(ep) = self.sink.endpoint(slot.source_id) {
-                                ep.handle.set_streaming(true);
-                                ep.feed(h.seq, h.ts_us, &pcm);
-                            }
-                        }
-                        Err(e) => {
-                            log::debug!("bmp hub: decode failed for seq {}: {e}", h.seq);
-                            slot.auth_failures += 1;
-                        }
-                    }
+                    slot.on_audio(&h, &payload);
                 }
+                MsgKind::Control => slot.on_control(&h, &payload),
                 MsgKind::Stats => {
                     slot.stats = Stats::read(&mut Reader::new(&payload)).ok();
                 }
-                MsgKind::Keepalive => {}
+                MsgKind::Keepalive => {
+                    if let Some(ep) = &slot.endpoint {
+                        ep.handle.note_alive();
+                    }
+                    let seq = slot.next_control();
+                    let pong =
+                        seal_control(&slot.session, MsgKind::Keepalive, slot.stream_id, seq, &payload);
+                    self.send(pong.unwrap_or_default(), from);
+                }
                 MsgKind::Goodbye => {
                     goodbye = Some((slot.source_id, slot.info.device_id));
                 }
@@ -915,16 +1121,39 @@ impl Hub {
                     })
                 };
                 if let Some(slot) = slot {
-                    let p = seal_control(&slot.session, MsgKind::Goodbye, slot.stream_id, 1, b"")
+                    let mut slot = slot;
+                    let seq = slot.next_control();
+                    let p = seal_control(&slot.session, MsgKind::Goodbye, slot.stream_id, seq, crate::sender::KICKED)
                         .unwrap_or_default();
-                    self.send(p, slot.key.addr);
+                    self.link.send_repeated(p, slot.key.addr);
                     self.sink.detach(slot.source_id);
+                }
+            }
+            Command::Media(dev, command) => {
+                let Ok(mut inner) = self.inner.lock() else {
+                    return;
+                };
+                let Some(slot) = inner.slots.iter_mut().find(|s| s.info.device_id == dev) else {
+                    return;
+                };
+                let mut w = Writer::new();
+                Control::Media(command).write(&mut w);
+                let seq = slot.next_control();
+                if let Ok(p) = seal_control(
+                    &slot.session,
+                    MsgKind::Control,
+                    slot.stream_id,
+                    seq,
+                    &w.finish(),
+                ) {
+                    self.link.send_repeated(p, slot.key.addr);
                 }
             }
         }
     }
 
     fn on_tick(&self) {
+        self.sink.maintain();
         let expired: Vec<(u32, [u8; 8])> = {
             let Ok(mut inner) = self.inner.lock() else {
                 return;
@@ -968,19 +1197,20 @@ impl Hub {
 
     fn send_ready_to(&self, dev: &[u8; 8]) {
         let (packet, addr) = {
-            let Ok(inner) = self.inner.lock() else {
+            let Ok(mut inner) = self.inner.lock() else {
                 return;
             };
-            let Some(slot) = inner.slots.iter().find(|s| &s.info.device_id == dev) else {
+            let Some(slot) = inner.slots.iter_mut().find(|s| &s.info.device_id == dev) else {
                 return;
             };
+            let seq = slot.next_control();
             let p = match ready_packet(
                 &slot.session,
                 slot.stream_id,
                 slot.codec,
                 self.cfg.buffer_ms,
                 self.cfg.max_bitrate,
-                1,
+                seq,
             ) {
                 Ok(p) => p,
                 Err(e) => {
@@ -988,6 +1218,7 @@ impl Hub {
                     return;
                 }
             };
+            slot.ready = Some(p.clone());
             (p, slot.key.addr)
         };
         self.send(packet, addr);

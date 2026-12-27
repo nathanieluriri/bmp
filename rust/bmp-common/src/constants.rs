@@ -4,7 +4,10 @@
 //! every platform implementation (Windows hub, Android source, future Linux).
 
 /// Wire protocol revision. Mismatched peers refuse to pair.
-pub const PROTOCOL_VERSION: u8 = 1;
+///
+/// 2: per-direction nonces, redundant audio frames, pause and media commands,
+/// broadcast discovery.
+pub const PROTOCOL_VERSION: u8 = 2;
 
 /// Magic at the start of every BMP datagram (`'B' << 8 | 'M'`).
 pub const MAGIC: u16 = 0x424D;

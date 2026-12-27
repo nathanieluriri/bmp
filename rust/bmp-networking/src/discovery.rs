@@ -508,6 +508,85 @@ pub async fn run_responder(
     }
 }
 
+/// Discover datagrams are padded to at least this, so the reply is never larger
+/// than the question and a hub cannot be used to amplify traffic.
+const DISCOVER_PAYLOAD: usize = 256;
+
+/// "Is there a hub here?" for networks that drop multicast, which many home
+/// routers and phone hotspots do.
+pub fn discover_packet() -> Vec<u8> {
+    bmp_common::encode_packet_plain(
+        &bmp_common::Header::new(bmp_common::MsgKind::Discover, 0),
+        &[0u8; DISCOVER_PAYLOAD],
+    )
+}
+
+pub fn is_discover(packet: &[u8]) -> bool {
+    packet.len() >= bmp_common::HEADER_LEN + DISCOVER_PAYLOAD
+}
+
+pub fn announce_reply(hub: &HubInfo) -> Vec<u8> {
+    let mut w = bmp_common::Writer::new();
+    let name: String = hub.name.chars().take(40).collect();
+    w.text(&name).text(&hub.version).text(&hub.fingerprint).u16(hub.port);
+    bmp_common::encode_packet_plain(
+        &bmp_common::Header::new(bmp_common::MsgKind::Announce, 0),
+        &w.finish(),
+    )
+}
+
+pub fn read_announce(packet: &[u8], from: SocketAddr) -> BmpResult<DiscoveredHub> {
+    let h = bmp_common::decode_header(packet)?;
+    if h.kind != bmp_common::MsgKind::Announce as u8 {
+        return Err(BmpError::Protocol("not an announce"));
+    }
+    let end = bmp_common::HEADER_LEN + h.payload_len as usize;
+    let mut r = bmp_common::Reader::new(&packet[bmp_common::HEADER_LEN..end]);
+    let name = r.text()?;
+    Ok(DiscoveredHub {
+        instance: name.clone(),
+        name,
+        version: r.text()?,
+        fingerprint: r.text()?,
+        protocol_version: PROTOCOL_VERSION,
+        addr: SocketAddr::new(from.ip(), r.u16()?),
+        seen: true,
+    })
+}
+
+/// Ask every address in `targets` and collect the hubs that answer in `window`.
+pub async fn broadcast_browse(
+    targets: &[SocketAddr],
+    window: std::time::Duration,
+) -> BmpResult<Vec<DiscoveredHub>> {
+    let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+    socket.set_broadcast(true)?;
+    let ask = discover_packet();
+    let deadline = tokio::time::Instant::now() + window;
+    let mut again = tokio::time::interval(std::time::Duration::from_millis(400));
+    let mut found: Vec<DiscoveredHub> = Vec::new();
+    let mut buf = [0u8; 512];
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => return Ok(found),
+            _ = again.tick() => {
+                for t in targets {
+                    let _ = socket.send_to(&ask, t).await;
+                }
+            }
+            r = socket.recv_from(&mut buf) => {
+                let Ok((n, from)) = r else { continue };
+                if let Ok(hub) = read_announce(&buf[..n], from) {
+                    if !found.iter().any(|h| h.addr == hub.addr) {
+                        found.push(hub);
+                    }
+                }
+            }
+        }
+    }
+}
+
+
 /// A hub's self-description for the TXT records.
 pub fn hub_info(name: &str, version: &str, fingerprint: &str, port: u16) -> HubInfo {
     HubInfo {

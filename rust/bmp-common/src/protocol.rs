@@ -31,6 +31,11 @@ pub enum MsgKind {
     Keepalive = 7,
     Goodbye = 8,
     Reject = 9,
+    Control = 10,
+    /// Broadcast "is there a hub here?", unsealed.
+    Discover = 11,
+    /// A hub's unsealed answer to `Discover`.
+    Announce = 12,
 }
 
 impl MsgKind {
@@ -45,6 +50,9 @@ impl MsgKind {
             7 => MsgKind::Keepalive,
             8 => MsgKind::Goodbye,
             9 => MsgKind::Reject,
+            10 => MsgKind::Control,
+            11 => MsgKind::Discover,
+            12 => MsgKind::Announce,
             _ => return Err(BmpError::Protocol("unknown message kind")),
         })
     }
@@ -431,6 +439,111 @@ impl Stats {
             battery_bp: r.u16()?,
         })
     }
+}
+
+/// Transport commands carried by a sealed `Control`.
+///
+/// Each is sent several times under one sequence number, so a receiver applies
+/// it once and a lost datagram costs nothing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Source to hub: drop what is queued. Audio numbered `resume_at` or later
+    /// ends the pause, so no separate resume message can go missing.
+    Paused { resume_at: u64 },
+    /// Hub to source: press a media key on the sending device.
+    Media(MediaCommand),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MediaCommand {
+    Pause = 1,
+    Play = 2,
+    Next = 3,
+    Previous = 4,
+}
+
+impl MediaCommand {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Some(match v {
+            1 => MediaCommand::Pause,
+            2 => MediaCommand::Play,
+            3 => MediaCommand::Next,
+            4 => MediaCommand::Previous,
+            _ => return None,
+        })
+    }
+}
+
+impl Control {
+    pub fn write(&self, w: &mut Writer) {
+        match *self {
+            Control::Paused { resume_at } => w.u8(1).u64(resume_at),
+            Control::Media(c) => w.u8(2).u64(c as u64),
+        };
+    }
+
+    pub fn read(r: &mut Reader) -> BmpResult<Self> {
+        let (kind, arg) = (r.u8()?, r.u64()?);
+        match kind {
+            1 => Ok(Control::Paused { resume_at: arg }),
+            2 => MediaCommand::from_u8(arg as u8)
+                .map(Control::Media)
+                .ok_or(BmpError::Protocol("unknown media command")),
+            _ => Err(BmpError::Protocol("unknown control")),
+        }
+    }
+}
+
+/// Pack encoded frames, oldest first, into one audio payload.
+///
+/// The last frame is the one the datagram is numbered for; the ones before it
+/// repeat audio already sent, so losing a datagram loses nothing as long as one
+/// of the next ones arrives.
+pub fn pack_frames<'a>(frames: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.u8(0);
+    let mut n = 0u8;
+    for f in frames {
+        w.bytes(f);
+        n += 1;
+    }
+    w.0[0] = n;
+    w.finish()
+}
+
+/// Frames of a [`pack_frames`] payload with their sequence numbers, oldest first.
+pub fn unpack_frames(seq: u64, payload: &[u8]) -> BmpResult<Vec<(u64, &[u8])>> {
+    let mut r = Reader::new(payload);
+    let n = r.u8()? as u64;
+    if n == 0 || n > seq + 1 {
+        return Err(BmpError::Protocol("bad frame count"));
+    }
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let len = r.u16()? as usize;
+        out.push((seq + 1 + i - n, r.take(len)?));
+    }
+    Ok(out)
+}
+
+/// The same datagram stamped with another protocol version, for telling an older
+/// peer why it is being refused in a format it can still read.
+pub fn restamp_version(mut packet: Vec<u8>, version: u8) -> Vec<u8> {
+    if packet.len() >= HEADER_LEN {
+        packet[2] = version;
+        let c = crc16(&packet[0..32]);
+        packet[32..34].copy_from_slice(&c.to_be_bytes());
+    }
+    packet
+}
+
+/// Protocol version of a BMP datagram this build cannot otherwise read.
+pub fn foreign_version(b: &[u8]) -> Option<u8> {
+    let ours = b.len() >= HEADER_LEN
+        && u16::from_be_bytes([b[0], b[1]]) == MAGIC
+        && crc16(&b[0..32]) == u16::from_be_bytes([b[32], b[33]]);
+    (ours && b[2] != PROTOCOL_VERSION).then_some(b[2])
 }
 
 /// Reason codes carried by `Reject`.

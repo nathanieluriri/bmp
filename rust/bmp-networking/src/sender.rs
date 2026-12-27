@@ -7,18 +7,18 @@
 //! reconnecting, not by queueing: a live stream that is two seconds late is worse
 //! than one that is missing a chunk.
 //!
-//! On Android this runs behind `flutter_rust_bridge` with the same API; on the
-//! desktop it is used by the test suite and by `bmp-cli source`, which stands in
-//! for a phone.
+//! This is one session with one hub. [`crate::Uplink`] is what an app runs: it
+//! owns the capture queue, pausing and reconnecting around it.
 
 use crate::codec::{self, BlockCodec};
 use crate::pairing::{read_ready, read_reject, seal_control, source_finish, source_hello};
 use crate::transport::UdpLink;
 use bmp_common::{
-    decode_header, BmpError, BmpResult, CodecId, DeviceId, Hello, Identity, MsgKind, PeerRecord,
-    Ready, RejectReason, Session, Stats, Writer, FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS,
-    STANDARD_SAMPLE_RATE,
+    decode_header, pack_frames, BmpError, BmpResult, CodecId, Control, DeviceId, Hello, Identity,
+    MediaCommand, MsgKind, PeerRecord, PeerStore, Reader, Ready, RejectReason, Session, Stats,
+    Writer, FRAMES_PER_PACKET, HEADER_LEN, STANDARD_CHANNELS, STANDARD_SAMPLE_RATE,
 };
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -86,7 +86,7 @@ impl SenderConfig {
             hub,
             name: name.into(),
             platform: "android".into(),
-            bitrate: 96_000,
+            bitrate: 160_000,
             require_encryption: true,
             prefer_opus: true,
             handshake_timeout: Duration::from_secs(4),
@@ -106,7 +106,30 @@ pub struct SenderStats {
     pub stream_id: u32,
     pub codec: Option<CodecId>,
     pub hub_fingerprint: String,
+    pub hub_name: String,
     pub since_secs: u64,
+}
+
+/// Earlier frames repeated in each datagram: two consecutive losses are free.
+const REDUNDANT_FRAMES: usize = 2;
+/// Redundancy is dropped before it would push a datagram past one Wi-Fi MTU.
+const REDUNDANT_BUDGET: usize = 1_200;
+/// How often an unanswered Hello or PairConfirm is repeated.
+const RETRY: Duration = Duration::from_millis(500);
+
+/// `Goodbye` body when a person pressed disconnect.
+pub(crate) const KICKED: &[u8] = b"kick";
+
+/// Something a live hub told us.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Incoming {
+    Pong { rtt_us: u64 },
+    Media(MediaCommand),
+    /// The hub ended the session: either its user disconnected this device, or
+    /// the app is closing and may well come back.
+    Goodbye { kicked: bool },
+    /// The hub does not know this session, usually because it restarted.
+    Unknown,
 }
 
 /// A connected (or connecting) source.
@@ -121,9 +144,14 @@ pub struct Sender {
     stats: SenderStats,
     since: Instant,
     /// The playout buffer the hub asked for, carried in `Ready`. `0` until the
-    /// handshake lands. The send-ahead in `drive()` and the encoder's FEC both
-    /// follow it, so one hub-side switch retunes the whole uplink.
+    /// handshake lands. Shown in the UI.
     negotiated_buffer_ms: u32,
+    /// Encoded frames already sent, newest last.
+    history: VecDeque<Vec<u8>>,
+    control_in: u64,
+    /// Hubs this device has been approved by, with the identity key each showed.
+    pins: Option<PeerStore>,
+    hub_hello: Option<Hello>,
 }
 
 impl Sender {
@@ -139,7 +167,25 @@ impl Sender {
             stats: SenderStats::default(),
             since: Instant::now(),
             negotiated_buffer_ms: 0,
+            history: VecDeque::new(),
+            control_in: 0,
+            pins: None,
+            hub_hello: None,
         }
+    }
+
+    /// Remember hubs here, and refuse one that comes back with another key.
+    pub fn with_pins(mut self, store: PeerStore) -> Self {
+        self.pins = Some(store);
+        self
+    }
+
+    pub fn link(&self) -> &UdpLink {
+        &self.link
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        self.seq
     }
 
     pub fn config(&self) -> &SenderConfig {
@@ -163,7 +209,7 @@ impl Sender {
     }
 
     /// The hub's requested playout buffer (ms), or the default before the
-    /// handshake resolves it. `drive()` sizes its send-ahead from this.
+    /// handshake resolves it.
     pub fn buffer_ms(&self) -> u32 {
         if self.negotiated_buffer_ms == 0 {
             bmp_common::DEFAULT_BUFFER_MS
@@ -215,10 +261,15 @@ impl Sender {
             &mut rand::thread_rng(),
         );
         self.stats.state = SenderState::Connecting;
-        self.link.send(&hello, self.cfg.hub).await?;
+        self.control_in = 0;
+        self.history.clear();
 
         let ack = self
-            .await_packet(|h| h.kind == MsgKind::HelloAck as u8, self.cfg.handshake_timeout)
+            .await_packet(
+                |h| h.kind == MsgKind::HelloAck as u8,
+                &hello,
+                self.cfg.handshake_timeout,
+            )
             .await;
         let ack = match ack {
             Ok(p) => p,
@@ -228,7 +279,11 @@ impl Sender {
             }
         };
 
-        let session = match source_finish(hs, &ack, stored) {
+        let pinned = self.pins.as_ref().and_then(|p| {
+            let hub = crate::pairing::read_hello(&ack).ok()?;
+            p.get(&hub.device_id).cloned()
+        });
+        let session = match source_finish(hs, &ack, stored.or(pinned.as_ref())) {
             Ok(s) => s,
             Err(e) => {
                 self.stats.state = SenderState::Lost;
@@ -239,14 +294,19 @@ impl Sender {
             self.stats.state = SenderState::Rejected(RejectReason::VersionMismatch);
             return Err(BmpError::Pairing("hub does not support encryption".into()));
         }
+        if session.key_changed {
+            self.stats.state = SenderState::Rejected(RejectReason::KeyChanged);
+            return Err(BmpError::Pairing(
+                "this hub's identity key changed since it was paired".into(),
+            ));
+        }
         self.stats.hub_fingerprint = session.fingerprint().to_string();
         let sas = session.sas_display();
         self.stats.state = SenderState::VerifyingSas { sas };
+        self.stats.hub_name = session.peer_name.clone();
         self.session = Some(session);
+        self.hub_hello = crate::pairing::read_hello(&ack).ok();
 
-        // Prove key possession before the hub will accept any audio.
-        let token = self.sealed(MsgKind::PairConfirm, self.confirm_body())?;
-        let _ = self.link.send(&token, self.cfg.hub).await?;
         self.stats.state = SenderState::AwaitingHub;
 
         match self.await_ready(self.cfg.approval_timeout).await {
@@ -293,12 +353,8 @@ impl Sender {
             });
         }
         let codec = CodecId::from_u8(ready.codec)?;
-        let mut encoder = codec::build(codec, ready.max_bitrate.min(self.cfg.bitrate))?;
+        let encoder = codec::build(codec, ready.max_bitrate.min(self.cfg.bitrate))?;
         self.negotiated_buffer_ms = ready.buffer_ms;
-        // A hub that asked for a sub-default buffer is chasing latency: drop the
-        // encoder's in-band FEC so a loss is concealed now, not recovered a packet
-        // later.
-        encoder.set_low_latency(ready.buffer_ms < bmp_common::DEFAULT_BUFFER_MS);
         self.encoder = Some(encoder);
         self.stream_id = ready.stream_id;
         self.seq = 0;
@@ -306,6 +362,17 @@ impl Sender {
         self.stats.codec = Some(codec);
         self.stats.state = SenderState::Live;
         self.since = Instant::now();
+        if let (Some(pins), Some(hub)) = (self.pins.as_mut(), self.hub_hello.as_ref()) {
+            let now = bmp_audio_engine::source::now_ms();
+            let _ = pins.trust(PeerRecord {
+                device_id: hub.device_id,
+                identity_pub: hub.identity_pub,
+                name: hub.device_name.clone(),
+                platform: hub.platform.clone(),
+                added_unix_ms: now,
+                last_seen_unix_ms: now,
+            });
+        }
         log::info!(
             "bmp source: live to {} ({codec:?}, stream {})",
             self.cfg.hub,
@@ -316,12 +383,24 @@ impl Sender {
 
     /// Encode and send one canonical block. Returns the datagram size.
     pub async fn send_pcm(&mut self, pcm: &[f32]) -> BmpResult<usize> {
+        self.send_pcm_at(pcm, now_us()).await
+    }
+
+    /// Same, stamped with when the audio was captured. The hub sizes its buffer
+    /// from how irregular these are, so they must not hide capture batching.
+    pub async fn send_pcm_at(&mut self, pcm: &[f32], ts_us: u64) -> BmpResult<usize> {
         if !self.is_live() {
             return Err(BmpError::Protocol("not streaming"));
         }
-        let packet = self.audio_datagram(pcm)?;
-        let n = self.link.send(&packet, self.cfg.hub).await?;
+        let (packet, frame) = self.build_audio(pcm, ts_us)?;
+        self.history.push_back(frame);
+        if self.history.len() > REDUNDANT_FRAMES {
+            self.history.pop_front();
+        }
+        // The number is spent even if the send fails: the frame still goes out as
+        // redundancy in the next datagram.
         self.seq += 1;
+        let n = self.link.send(&packet, self.cfg.hub).await?;
         self.stats.packets += 1;
         self.stats.bytes += n as u64;
         self.stats.last_seq = self.seq;
@@ -335,14 +414,34 @@ impl Sender {
     /// the sequence number, so the next `send_pcm` will reuse it — never call this
     /// on a live stream.
     pub fn audio_datagram(&mut self, pcm: &[f32]) -> BmpResult<Vec<u8>> {
+        self.build_audio(pcm, now_us()).map(|(packet, _)| packet)
+    }
+
+    fn build_audio(&mut self, pcm: &[f32], ts_us: u64) -> BmpResult<(Vec<u8>, Vec<u8>)> {
         let started = Instant::now();
         let encoder = self
             .encoder
             .as_mut()
             .ok_or(BmpError::Protocol("no encoder"))?;
-        let payload = encoder.encode(pcm)?;
-        let encode_us = started.elapsed().as_micros() as u64;
-        self.stats.encode_us += encode_us;
+        let frame = encoder.encode(pcm)?;
+        self.stats.encode_us += started.elapsed().as_micros() as u64;
+        let codec = encoder.id();
+
+        let payload = if encoder.redundant() {
+            let mut size = frame.len();
+            let mut skip = self.history.len();
+            for f in self.history.iter().rev() {
+                size += f.len();
+                if size > REDUNDANT_BUDGET {
+                    break;
+                }
+                skip -= 1;
+            }
+            let earlier = self.history.iter().skip(skip).map(|f| f.as_slice());
+            Some(pack_frames(earlier.chain([frame.as_slice()])))
+        } else {
+            None
+        };
 
         let session = self
             .session
@@ -350,9 +449,9 @@ impl Sender {
             .ok_or(BmpError::Protocol("no session"))?;
         let mut header = bmp_common::Header::new(MsgKind::Audio, self.stream_id);
         header.seq = self.seq;
-        header.ts_us = now_us();
-        header.set_codec(encoder.id());
-        let packet = session.seal(header, &payload)?;
+        header.ts_us = ts_us;
+        header.set_codec(codec);
+        let packet = session.seal(header, payload.as_deref().unwrap_or(&frame))?;
         if packet.len() > codec::MAX_DATAGRAM_BYTES {
             return Err(BmpError::Codec(format!(
                 "{} byte datagram exceeds the {} byte ceiling",
@@ -360,7 +459,52 @@ impl Sender {
                 codec::MAX_DATAGRAM_BYTES
             )));
         }
-        Ok(packet)
+        Ok((packet, frame))
+    }
+
+    /// Tell the hub to go quiet now. Audio sent after this ends the pause.
+    pub fn send_paused(&mut self) -> BmpResult<()> {
+        self.history.clear();
+        let mut w = Writer::new();
+        Control::Paused { resume_at: self.seq }.write(&mut w);
+        let p = self.sealed(MsgKind::Control, w.finish())?;
+        self.link.send_repeated(p, self.cfg.hub);
+        Ok(())
+    }
+
+    /// Interpret a datagram received while live. `None` for anything that is not
+    /// news from our hub.
+    pub fn on_incoming(&mut self, bytes: &[u8], from: SocketAddr) -> Option<Incoming> {
+        if from != self.cfg.hub {
+            return None;
+        }
+        let h = decode_header(bytes).ok()?;
+        if h.kind == MsgKind::Reject as u8 {
+            return Some(Incoming::Unknown);
+        }
+        let (h, body) = self.session.as_ref()?.open(bytes).ok()?;
+        match MsgKind::from_u8(h.kind).ok()? {
+            MsgKind::Keepalive => {
+                let sent = Reader::new(&body).u64().ok()?;
+                Some(Incoming::Pong {
+                    rtt_us: now_us().saturating_sub(sent),
+                })
+            }
+            MsgKind::Goodbye => Some(Incoming::Goodbye {
+                kicked: body == KICKED,
+            }),
+            MsgKind::Control => {
+                if h.seq <= self.control_in {
+                    return None;
+                }
+                self.control_in = h.seq;
+                match Control::read(&mut Reader::new(&body)).ok()? {
+                    Control::Media(c) => Some(Incoming::Media(c)),
+                    Control::Paused { .. } => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Send several blocks, as produced by one capture callback.
@@ -391,7 +535,7 @@ impl Sender {
     /// Liveness ping. If the hub has forgotten us it answers with `Reject`, which is
     /// exactly what the reconnect logic needs to know.
     pub async fn keepalive(&mut self) -> BmpResult<()> {
-        let p = self.sealed(MsgKind::Keepalive, Vec::new())?;
+        let p = self.sealed(MsgKind::Keepalive, now_us().to_be_bytes().to_vec())?;
         let _ = self.link.send(&p, self.cfg.hub).await?;
         Ok(())
     }
@@ -414,6 +558,7 @@ impl Sender {
         self.encoder = None;
         self.stream_id = 0;
         self.seq = 0;
+        self.history.clear();
         self.stats.state = SenderState::Idle;
     }
 
@@ -452,16 +597,23 @@ impl Sender {
     async fn await_packet(
         &mut self,
         want: impl Fn(&bmp_common::Header) -> bool,
+        ask: &[u8],
         timeout: Duration,
     ) -> BmpResult<Vec<u8>> {
         let deadline = Instant::now() + timeout;
+        let mut ask_at = Instant::now();
         let mut buf = vec![0u8; codec::MAX_DATAGRAM_BYTES + 64];
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(BmpError::Timeout);
             }
-            match self.link.recv_timeout(&mut buf, left).await? {
+            if ask_at <= Instant::now() {
+                self.link.send(ask, self.cfg.hub).await?;
+                ask_at = Instant::now() + RETRY;
+            }
+            let wait = left.min(ask_at.saturating_duration_since(Instant::now()));
+            match self.recv(&mut buf, wait).await? {
                 Some((n, from)) => {
                     if from != self.cfg.hub {
                         continue; // someone else's traffic, or a spoofed source address
@@ -477,8 +629,26 @@ impl Sender {
                         return Ok(bytes);
                     }
                 }
-                None => return Err(BmpError::Timeout),
+                None => {}
             }
+        }
+    }
+
+    /// Windows reports "port unreachable" for an earlier send as a receive error.
+    /// The hub may simply not be up yet, so it is treated as silence.
+    async fn recv(
+        &mut self,
+        buf: &mut [u8],
+        wait: Duration,
+    ) -> BmpResult<Option<(usize, SocketAddr)>> {
+        match self.link.recv_timeout(buf, wait).await {
+            Err(BmpError::Io(e)) => {
+                log::debug!("bmp source: recv: {e}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(None)
+            }
+            Err(BmpError::Protocol(_)) => Ok(None),
+            r => r,
         }
     }
 
@@ -488,6 +658,10 @@ impl Sender {
         if self.session.is_none() {
             return Err(BmpError::Protocol("no session"));
         }
+        // Prove key possession before the hub will accept any audio, and keep
+        // proving it: it also tells the hub we are still waiting for a human.
+        let confirm = self.sealed(MsgKind::PairConfirm, self.confirm_body())?;
+        let mut ask_at = Instant::now();
         let deadline = Instant::now() + timeout;
         let mut buf = vec![0u8; codec::MAX_DATAGRAM_BYTES + 64];
         loop {
@@ -495,7 +669,12 @@ impl Sender {
             if left.is_zero() {
                 return Err(BmpError::Timeout);
             }
-            match self.link.recv_timeout(&mut buf, left).await? {
+            if ask_at <= Instant::now() {
+                self.link.send(&confirm, self.cfg.hub).await?;
+                ask_at = Instant::now() + RETRY;
+            }
+            let wait = left.min(ask_at.saturating_duration_since(Instant::now()));
+            match self.recv(&mut buf, wait).await? {
                 Some((n, from)) if from == self.cfg.hub => {
                     let bytes = buf[..n].to_vec();
                     let Ok(h) = decode_header(&bytes) else {
@@ -520,7 +699,7 @@ impl Sender {
                     }
                 }
                 Some(_) => continue,
-                None => return Err(BmpError::Timeout),
+                None => {}
             }
         }
     }
@@ -532,12 +711,7 @@ fn rejected(packet: &[u8]) -> BmpError {
     BmpError::Pairing(format!("hub refused: {}", r.as_str()))
 }
 
-fn now_us() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_micros() as u64)
-        .unwrap_or(0)
-}
+use bmp_audio_engine::source::now_us;
 
 /// The samples one capture callback delivers, cut into canonical blocks.
 pub fn into_blocks(mut pcm: Vec<f32>) -> Vec<Vec<f32>> {
