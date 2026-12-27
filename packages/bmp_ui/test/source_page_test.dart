@@ -55,6 +55,13 @@ class FakePhone extends BmpPlatform {
 
   @override
   Future<void> hubStopped() async => calls.add('hubStopped');
+
+  @override
+  Future<void> sendingTo(String name) async => calls.add('sendingTo:$name');
+
+  @override
+  Future<void> hubChanged(HubNews news) async => calls.add(
+      'hub:${news.playing.join('+')}:${news.held}:${news.asking}:${news.code}');
 }
 
 class Harness {
@@ -101,13 +108,22 @@ void main() {
     expect(h.phone.calls, ['scanning:true', 'scanning:false']);
     expect(find.byKey(const Key('hub-192.168.1.10:48090')), findsOneWidget);
     expect(find.text('Living Room PC'), findsOneWidget);
-    expect(find.byKey(const Key('address')), findsOneWidget);
+    expect(find.byKey(const Key('address')), findsNothing);
+    expect(find.byKey(const Key('type-address')), findsOneWidget);
+  });
+
+  testWidgets('the list keeps looking by itself while it is open', (tester) async {
+    final h = await mount(tester);
+    await tester.pump(const Duration(seconds: 7));
+    await settle(tester);
+    expect(h.phone.calls.where((c) => c == 'scanning:true'), hasLength(2));
   });
 
   testWidgets('finding nothing says what to do on the other device',
       (tester) async {
     await mount(tester, before: (h) => h.backend.hubs = []);
     expect(find.byKey(const Key('nothing-found')), findsOneWidget);
+    expect(find.byKey(const Key('address')), findsOneWidget);
   });
 
   testWidgets('one tap asks for consent, connects, and shows the code',
@@ -144,6 +160,8 @@ void main() {
 
   testWidgets('a typed host:port is parsed before connecting', (tester) async {
     final h = await mount(tester);
+    await tester.tap(find.byKey(const Key('type-address')));
+    await settle(tester);
     await tester.enterText(find.byKey(const Key('address')), '10.0.0.5:48091');
     await tester.tap(find.byKey(const Key('connect')));
     await settle(tester);
@@ -153,6 +171,8 @@ void main() {
   testWidgets('an empty address asks for one instead of calling Rust',
       (tester) async {
     final h = await mount(tester);
+    await tester.tap(find.byKey(const Key('type-address')));
+    await settle(tester);
     await tester.tap(find.byKey(const Key('connect')));
     await settle(tester);
     expect(find.byKey(const Key('notice')), findsOneWidget);
