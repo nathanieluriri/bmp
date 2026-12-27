@@ -2,6 +2,7 @@
 library;
 
 import 'package:bmp_mobile/android.dart';
+import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -49,9 +50,13 @@ void main() {
     await a.hubStopped();
     await a.splashDone();
     await a.stopCapture();
+    await a.sendingTo('Office PC');
+    await a.hubChanged(const HubNews(playing: ['Pixel 8'], asking: 'Galaxy A54', code: '112233'));
     expect(calls, [
       'startCapture', 'capturePaused:true', 'quiet:false', 'multicast:true',
       'startHub:192.168.1.30', 'stopHub', 'splash', 'stopCapture',
+      'sendingTo:Office PC',
+      'hubNews:{playing: [Pixel 8], held: false, asking: Galaxy A54, code: 112233}',
     ]);
   });
 

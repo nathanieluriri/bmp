@@ -10,7 +10,7 @@ export 'src/home_page.dart' show HomePage;
 export 'src/hub_page.dart' show HubPage;
 export 'src/intro.dart' show Intro;
 export 'src/motion.dart' show Spring, SpringValue;
-export 'src/platform.dart' show BmpPlatform;
+export 'src/platform.dart' show BmpPlatform, HubNews;
 export 'src/settings.dart' show BmpSettings, KnownHub;
 export 'src/settings_page.dart' show SettingsPage, bufferPresets;
 export 'src/source_page.dart' show SourcePage, splitHub;

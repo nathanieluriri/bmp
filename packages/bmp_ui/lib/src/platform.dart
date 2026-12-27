@@ -34,4 +34,38 @@ class BmpPlatform extends ChangeNotifier {
   Future<void> hubStarted(String address) async {}
 
   Future<void> hubStopped() async {}
+
+  /// Where the sound is going, for the system's own notification.
+  Future<void> sendingTo(String name) async {}
+
+  /// What this hub is doing, for the system's own notification: who is playing,
+  /// and who is waiting to be allowed, with the code to compare.
+  Future<void> hubChanged(HubNews news) async {}
+}
+
+/// What the hub's notification should say.
+@immutable
+class HubNews {
+  const HubNews({this.playing = const [], this.held = false, this.asking = '', this.code = ''});
+
+  /// Devices whose sound is coming out here now.
+  final List<String> playing;
+
+  /// Every device is paused from this side.
+  final bool held;
+
+  /// A device waiting to be allowed, and its code.
+  final String asking;
+  final String code;
+
+  @override
+  bool operator ==(Object other) =>
+      other is HubNews &&
+      listEquals(other.playing, playing) &&
+      other.held == held &&
+      other.asking == asking &&
+      other.code == code;
+
+  @override
+  int get hashCode => Object.hash(Object.hashAll(playing), held, asking, code);
 }
