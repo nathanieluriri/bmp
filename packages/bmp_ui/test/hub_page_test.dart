@@ -142,6 +142,7 @@ void main() {
     await settle(tester);
 
     expect(h.backend.calls, contains('approve:$pendingId'));
+    await open(tester);
     expect(find.byKey(const Key('pending-$pendingId')), findsNothing);
   });
 
@@ -157,6 +158,7 @@ void main() {
     await settle(tester);
 
     expect(h.backend.calls, contains('deny:$pendingId'));
+    await open(tester);
     expect(find.byKey(const Key('pending-$pendingId')), findsNothing);
   });
 

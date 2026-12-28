@@ -66,7 +66,6 @@ class SourcePage extends StatefulWidget {
 
 class _SourcePageState extends State<SourcePage> {
   final _address = TextEditingController();
-  final _field = GlobalKey();
   List<FoundHubDto> _found = const [];
   bool _scanning = false;
   bool _starting = false;
@@ -186,11 +185,13 @@ class _SourcePageState extends State<SourcePage> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: Listenable.merge([source, widget.platform]),
-        builder: (context, _) => source.live
-            ? _live()
-            : source.started
-                ? _connecting()
-                : _idle(),
+        builder: (context, _) => Swap(
+          child: source.live
+              ? KeyedSubtree(key: const ValueKey('live'), child: _live())
+              : source.started
+                  ? KeyedSubtree(key: const ValueKey('connecting'), child: _connecting())
+                  : KeyedSubtree(key: const ValueKey('idle'), child: _idle()),
+        ),
       );
 
   List<Widget> get _notes => [
@@ -206,7 +207,7 @@ class _SourcePageState extends State<SourcePage> {
 
   Widget _settingsButton() => RoundButton(
         key: const Key('settings'),
-        icon: Icons.settings_rounded,
+        icon: Art.gear,
         label: 'Settings',
         color: Look.card,
         fx: (fx, box) => fx.open(box),
@@ -226,7 +227,7 @@ class _SourcePageState extends State<SourcePage> {
           ? null
           : RoundButton(
               key: const Key('back'),
-              icon: Icons.arrow_back_rounded,
+              icon: Art.back,
               label: 'Back',
               color: Look.card,
               fx: (fx, box) => fx.back(box),
@@ -235,7 +236,7 @@ class _SourcePageState extends State<SourcePage> {
       actions: [
         RoundButton(
           key: const Key('browse'),
-          icon: Icons.refresh_rounded,
+          icon: Art.refresh,
           label: 'Look again',
           color: Look.card,
           busy: _scanning,
@@ -281,7 +282,7 @@ class _SourcePageState extends State<SourcePage> {
         if (_found.isEmpty) ...[
           if (known.isEmpty) ...[
             const SizedBox(height: 8),
-            SoundPath(from: deviceIcon(isPhone: phone), mode: SoundPathMode.calling),
+            SoundPath(fromPhone: phone, mode: SoundPathMode.calling),
           ],
           const SizedBox(height: 8),
           Text('Looking for your other device',
@@ -300,8 +301,7 @@ class _SourcePageState extends State<SourcePage> {
           Row(
             children: [
               Expanded(
-                key: _field,
-                child: TextField(
+                child: Builder(builder: (context) => TextField(
                   key: const Key('address'),
                   controller: _address,
                   autofocus: _typing,
@@ -310,19 +310,19 @@ class _SourcePageState extends State<SourcePage> {
                   style: Look.body,
                   decoration: const InputDecoration(
                       hintText: 'The numbers it shows, like 192.168.1.20'),
-                  onTap: () => FxLayer.of(context).open(_field.currentContext!.box),
+                  onTap: () => FxLayer.of(context).open(context.box),
                   onChanged: (_) => FxLayer.of(context).ticks(
-                      _field.currentContext!.box.centerRight - const Offset(16, 0),
+                      context.box.centerRight - const Offset(16, 0),
                       radius: 6),
                   onSubmitted: _starting ? null : _connect,
-                ),
+                )),
               ),
               const SizedBox(width: 12),
               RoundButton(
                 key: const Key('connect'),
-                icon: Icons.arrow_forward_rounded,
+                icon: Art.forward,
                 label: 'Connect to this address',
-                color: Look.play,
+                color: Look.deep,
                 size: 54,
                 fx: (fx, box) => fx.skip(box, forward: true),
                 onTap: _starting ? null : () => _connect(_address.text),
@@ -361,14 +361,15 @@ class _SourcePageState extends State<SourcePage> {
       dock: PillButton(
         key: const Key('disconnect'),
         label: 'Cancel',
+        beat: true,
         fx: (fx, box) => fx.refused(box),
         onTap: _disconnect,
       ),
       children: [
         ..._notes,
         SoundPath(
-          from: deviceIcon(isPhone: widget.platform.isPhone),
-          to: deviceIcon(isPhone: !widget.platform.isPhone),
+          fromPhone: widget.platform.isPhone,
+          toPhone: !widget.platform.isPhone,
           mode: SoundPathMode.meeting,
         ),
         const SizedBox(height: 30),
@@ -403,22 +404,23 @@ class _SourcePageState extends State<SourcePage> {
             caption: 'Stop',
             child: RoundButton(
               key: const Key('disconnect'),
-              icon: Icons.stop_rounded,
+              icon: Art.stop,
               label: 'Stop playing there',
               color: Look.track,
               size: 60,
+              beat: true,
               fx: (fx, box) => fx.stop(box),
               onTap: _disconnect,
             ),
           ),
           _Captioned(
             caption: s.paused ? 'Resume' : 'Pause',
-            child: RoundButton(
+            child: RoundButton.coin(
               key: const Key('pause'),
-              icon: s.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+              plays: s.paused,
               label: s.paused ? 'Resume' : 'Pause',
               color: Look.play,
-              size: 76,
+              size: 88,
               fx: (fx, box) => s.paused ? fx.resume(box) : fx.pause(box),
               onTap: () => _pause(!s.paused),
             ),
@@ -427,7 +429,7 @@ class _SourcePageState extends State<SourcePage> {
             caption: quiet ? 'Unmute here' : 'Mute here',
             child: RoundButton(
               key: const Key('quiet'),
-              icon: quiet ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+              icon: quiet ? Art.muted : Art.speaker,
               label: quiet
                   ? 'Play on this $here too'
                   : 'Mute this $here',
@@ -443,8 +445,8 @@ class _SourcePageState extends State<SourcePage> {
       children: [
         ..._notes,
         SoundPath(
-          from: deviceIcon(isPhone: widget.platform.isPhone),
-          to: deviceIcon(isPhone: !widget.platform.isPhone),
+          fromPhone: widget.platform.isPhone,
+          toPhone: !widget.platform.isPhone,
           mode: silent ? SoundPathMode.still : SoundPathMode.flowing,
           level: s.level,
         ),
@@ -591,8 +593,10 @@ class _Pick extends StatelessWidget {
           isPhone: isPhone,
           fx: (fx, box) => fx.picked(box),
           onTap: onTap,
-          trailing: Icon(Icons.play_circle_rounded,
-              size: 40, color: onTap == null ? Look.track : Look.play),
+          trailing: Opacity(
+            opacity: onTap == null ? 0.3 : 1,
+            child: const Coin(plays: true, yellow: false, size: 48),
+          ),
         ),
       );
 }

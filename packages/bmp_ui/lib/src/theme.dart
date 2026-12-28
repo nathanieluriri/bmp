@@ -15,24 +15,13 @@ abstract final class Look {
   static const ink = Color(0xFFF6F7F7);
   static const dim = Color(0xFFA9B0B1);
   static const accent = Color(0xFF63D9D4);
+  /// Behind an icon that is switched on.
+  static const deep = Color(0xFF137A79);
   static const onAccent = Color(0xFF06201F);
   static const warn = Color(0xFFFF9B85);
 
   static const play = accent;
   static const listen = Color(0xFFFFC94D);
-
-  static const _device = [
-    Color(0xFF0E7C7B),
-    Color(0xFF8A3B5C),
-    Color(0xFF2F5FA0),
-    Color(0xFF9A5A1C),
-    Color(0xFF5B4A9C),
-    Color(0xFF3B7A45),
-  ];
-
-  /// The same device always gets the same colour.
-  static Color of(String device) =>
-      _device[device.codeUnits.fold(0, (n, c) => (n * 31 + c) & 0xFFFF) % _device.length];
 
   static const double radius = 16;
 

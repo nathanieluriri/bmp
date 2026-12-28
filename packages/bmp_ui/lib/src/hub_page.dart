@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 import 'art.dart';
 import 'controls.dart';
 import 'effects.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 class HubPage extends StatelessWidget {
@@ -46,17 +47,43 @@ class HubPage extends StatelessWidget {
             Positioned.fill(
               child: ExcludeFocus(
                 excluding: hub.pending.isNotEmpty,
-                child: hub.running ? _running() : _stopped(),
-              ),
-            ),
-            if (hub.pending.isNotEmpty)
-              Positioned.fill(
-                child: _Ask(
-                  key: ValueKey(hub.pending.first.deviceId),
-                  hub: hub,
-                  peer: hub.pending.first,
+                child: Swap(
+                  child: !hub.running
+                      ? KeyedSubtree(key: const ValueKey('stopped'), child: _stopped())
+                      : KeyedSubtree(
+                          key: ValueKey(hub.peers.isEmpty ? 'waiting' : 'playing'),
+                          child: _running()),
                 ),
               ),
+            ),
+            Positioned.fill(
+              child: AnimatedSwitcher(
+                duration: Duration.zero,
+                reverseDuration: Duration(
+                    milliseconds: MediaQuery.maybeDisableAnimationsOf(context) ?? false
+                        ? 0
+                        : 280),
+                // It takes the hit of its button and flies at the viewer.
+                transitionBuilder: (child, a) => AnimatedBuilder(
+                  animation: a,
+                  child: child,
+                  builder: (context, child) => IgnorePointer(
+                    ignoring: a.status == AnimationStatus.reverse,
+                    child: Opacity(
+                      opacity: a.value,
+                      child: Transform.scale(scale: 1 + easeOut(1 - a.value) * 0.22, child: child),
+                    ),
+                  ),
+                ),
+                child: hub.pending.isEmpty
+                    ? const SizedBox.expand()
+                    : _Ask(
+                        key: ValueKey(hub.pending.first.deviceId),
+                        hub: hub,
+                        peer: hub.pending.first,
+                      ),
+              ),
+            ),
           ],
         ),
       );
@@ -65,7 +92,7 @@ class HubPage extends StatelessWidget {
 
   Widget _settingsButton() => RoundButton(
         key: const Key('settings'),
-        icon: Icons.settings_rounded,
+        icon: Art.gear,
         label: 'Settings',
         color: Look.card,
         fx: (fx, box) => fx.open(box),
@@ -73,7 +100,7 @@ class HubPage extends StatelessWidget {
       );
 
   Widget _picture(SoundPathMode mode) =>
-      SoundPath(to: deviceIcon(isPhone: isPhone), mode: mode);
+      SoundPath(toPhone: isPhone, mode: mode);
 
   Widget _stopped() => Stage(
         align: MainAxisAlignment.center,
@@ -81,7 +108,7 @@ class HubPage extends StatelessWidget {
             ? null
             : RoundButton(
                 key: const Key('back'),
-                icon: Icons.arrow_back_rounded,
+                icon: Art.back,
                 label: 'Back',
                 color: Look.card,
                 fx: (fx, box) => fx.back(box),
@@ -106,6 +133,7 @@ class HubPage extends StatelessWidget {
               label: hub.error == null ? 'Listen' : 'Try again',
               color: Look.listen,
               busy: hub.busy,
+              beat: true,
               fx: (fx, box) => fx.listen(box),
               onTap: () => (onStart ?? hub.start)(),
             ),
@@ -127,8 +155,9 @@ class HubPage extends StatelessWidget {
         child: PillButton(
           key: const Key('start-stop'),
           label: 'Stop listening',
-          icon: Icons.stop_rounded,
+          icon: Art.stop,
           busy: hub.busy,
+          beat: true,
           fx: (fx, box) => fx.stop(box),
           onTap: () async {
             await hub.stop();
@@ -243,8 +272,10 @@ class _Ask extends StatelessWidget {
   final PendingDto peer;
 
   @override
-  Widget build(BuildContext context) => ColoredBox(
-        color: const Color(0xCC000000),
+  Widget build(BuildContext context) => TweenAnimationBuilder(
+        tween: ColorTween(begin: const Color(0x00000000), end: const Color(0xCC000000)),
+        duration: const Duration(milliseconds: 170),
+        builder: (context, color, child) => ColoredBox(color: color!, child: child),
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(
@@ -263,7 +294,9 @@ class _Ask extends StatelessWidget {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          DeviceTile(peer.name, isPhone: peer.platform != 'windows', size: 76),
+                          ArtImage(
+                              Art.device(isPhone: peer.platform != 'windows', plays: true),
+                              size: 132),
                           const SizedBox(height: 16),
                           Text('${peer.name} wants to play here',
                               textAlign: TextAlign.center, style: Look.title),
@@ -280,6 +313,7 @@ class _Ask extends StatelessWidget {
                                 child: PillButton(
                                   key: Key('deny-${peer.deviceId}'),
                                   label: 'No',
+                                  beat: true,
                                   fx: (fx, box) => fx.refused(box),
                                   onTap: () => hub.deny(peer.deviceId),
                                 ),
@@ -290,8 +324,8 @@ class _Ask extends StatelessWidget {
                                   key: Key('allow-${peer.deviceId}'),
                                   label: 'Allow',
                                   color: Look.listen,
-                                  fx: (fx, box) => fx.snap(
-                                      box.topCenter - const Offset(0, 90)),
+                                  beat: true,
+                                  fx: (fx, box) => fx.snap(box.center),
                                   onTap: () => hub.approve(peer.deviceId),
                                 ),
                               ),
@@ -323,7 +357,7 @@ class _PeerCard extends StatelessWidget {
     final link = linkQuality(peer);
     final header = Row(
       children: [
-        DeviceTile(peer.name, isPhone: peer.platform != 'windows', size: 56),
+        ArtImage(Art.device(isPhone: peer.platform != 'windows', plays: true), size: 68),
         const SizedBox(width: 14),
         Expanded(
           child: Column(
@@ -347,7 +381,7 @@ class _PeerCard extends StatelessWidget {
           PopupMenuButton<String>(
             key: Key('menu-$id'),
             tooltip: 'More',
-            icon: const Icon(Icons.more_vert_rounded, color: Look.dim),
+            icon: const ArtImage(Art.more, size: 26),
             onOpened: () => FxLayer.of(context).ticks(
                 context.box.topRight + const Offset(-34, 44),
                 count: 5, radius: 14, direction: math.pi * 0.75),
@@ -381,28 +415,30 @@ class _PeerCard extends StatelessWidget {
             children: [
               RoundButton(
                 key: Key('previous-$id'),
-                icon: Icons.skip_previous_rounded,
+                icon: Art.previous,
                 label: 'Previous track on ${peer.name}',
                 size: 60,
+                lunge: -14,
                 fx: (fx, box) => fx.skip(box, forward: false),
                 onTap: () => hub.skip(id, forward: false),
               ),
               const SizedBox(width: 16),
-              RoundButton(
+              RoundButton.coin(
                 key: Key('hold-$id'),
-                icon: peer.held ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                plays: peer.held,
                 label: peer.held ? 'Resume ${peer.name}' : 'Pause ${peer.name}',
                 color: Look.listen,
-                size: 72,
+                size: 84,
                 fx: (fx, box) => peer.held ? fx.resume(box) : fx.pause(box),
                 onTap: () => hub.setHeld(id, !peer.held),
               ),
               const SizedBox(width: 16),
               RoundButton(
                 key: Key('next-$id'),
-                icon: Icons.skip_next_rounded,
+                icon: Art.next,
                 label: 'Next track on ${peer.name}',
                 size: 60,
+                lunge: 14,
                 fx: (fx, box) => fx.skip(box, forward: true),
                 onTap: () => hub.skip(id, forward: true),
               ),
@@ -413,8 +449,7 @@ class _PeerCard extends StatelessWidget {
             children: [
               RoundButton(
                 key: Key('mute-$id'),
-                icon:
-                    peer.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                icon: peer.muted ? Art.muted : Art.speaker,
                 label: peer.muted ? 'Unmute ${peer.name}' : 'Mute ${peer.name}',
                 active: peer.muted,
                 size: 44,

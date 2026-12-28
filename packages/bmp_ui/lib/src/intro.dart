@@ -58,7 +58,8 @@ class _IntroState extends State<Intro> with SingleTickerProviderStateMixin {
         ..focus(Rect.fromCircle(center: box.center, radius: 90))
         ..burst(box.center, radius: 130)
         ..ring(box.center, radius: 190, life: 0.6)
-        ..shards(box.center, count: 12, speed: 420, size: 9, arc: math.pi * 2);
+        ..shards(box.center, count: 18, speed: 700, size: 24, arc: math.pi * 2)
+        ..notes(box.center, count: 6, spread: 170, rise: 260);
     }
   }
 

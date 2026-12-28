@@ -100,7 +100,7 @@ cargo test --workspace                 # 230 passed / 0 failed
                                        # bmp-networking 36+19+10, bmp-bridge 1, bmp-cli 1
 cargo build --release -p bmp-cli       # warning-free
 (cd packages/bmp_bridge && flutter test)   # 50
-(cd packages/bmp_ui     && flutter test)   # 63
+(cd packages/bmp_ui     && flutter test)   # 64
 (cd apps/desktop        && flutter test)   # 5
 (cd apps/mobile         && flutter test)   # 6
 flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge packages/bmp_ui   # No issues found
@@ -161,7 +161,8 @@ rust/bmp-networking/        UDP transport, hub, sender, uplink (reconnecting sen
 rust/bmp-cli/               main.rs: hub | source | tone | wav | devices | selftest
 rust/bmp-bridge/            flutter_rust_bridge surface (api.rs + frb_generated.rs), native.rs = JNI
 packages/bmp_bridge/        Dart package: generated bindings + hub/source controllers
-packages/bmp_ui/            the whole UI: home, sending, playing, settings, controls, art, effects (Sakuga VFX port, MIT)
+packages/bmp_ui/            the whole UI: home, sending, playing, settings, controls, art, effects (Sakuga VFX timing, MIT)
+tool/art/                   Blender models of every icon and effect piece; the renders are committed
 apps/desktop/               Windows shell around bmp_ui
 apps/mobile/                Android shell around bmp_ui + Kotlin CaptureService and HubService
 docs/TESTING.md             §A proven in the sandbox, §B the 8 AC, §C findings

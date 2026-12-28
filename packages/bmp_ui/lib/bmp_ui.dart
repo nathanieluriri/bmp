@@ -2,7 +2,7 @@
 library;
 
 export 'src/app.dart' show BmpApp;
-export 'src/art.dart' show Logo, SoundPath, SoundPathMode;
+export 'src/art.dart' show Art, ArtImage, Coin, SoundPath, SoundPathMode;
 export 'src/controls.dart';
 export 'src/effects.dart' show FxController, FxLayer;
 export 'src/home_page.dart' show HomePage;

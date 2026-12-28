@@ -11,6 +11,7 @@ import 'dart:ui' show AppExitResponse;
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
 
+import 'art.dart';
 import 'effects.dart';
 import 'home_page.dart';
 import 'hub_page.dart';
@@ -89,6 +90,12 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   BmpApp get app => widget.app;
 
   String _file(String name) => app.directory.isEmpty ? '' : '${app.directory}/$name';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    Art.warmUp(context);
+  }
 
   @override
   void initState() {

@@ -4,16 +4,17 @@
 /// The controls both apps are made of.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import 'art.dart';
 import 'effects.dart';
 import 'motion.dart';
 import 'theme.dart';
-import 'words.dart';
 
 /// What a control sets off when it is used, given where it is on the screen.
 typedef Fx = void Function(FxController fx, Rect box);
@@ -31,9 +32,17 @@ class Pressable extends StatefulWidget {
     this.radius = Look.radius,
     this.give = 0.08,
     this.fx,
+    this.beat = false,
+    this.lunge = 0,
   });
 
   final VoidCallback? onTap;
+
+  /// How far it leaps sideways when pressed.
+  final double lunge;
+
+  /// Lets the effect hit before [onTap], for what takes the control off the screen.
+  final bool beat;
 
   /// [FxController.tap] if null.
   final Fx? fx;
@@ -59,9 +68,24 @@ class _PressableState extends State<Pressable> {
   }
 
   void _use() {
+    if (_waiting?.isActive ?? false) return;
     final fx = FxLayer.of(context);
     (widget.fx ?? (fx, box) => fx.tap(box))(fx, context.box);
-    widget.onTap!();
+    if (!widget.beat || fx.calm) {
+      widget.onTap!();
+      return;
+    }
+    _waiting = Timer(const Duration(milliseconds: 260), () {
+      if (mounted) widget.onTap?.call();
+    });
+  }
+
+  Timer? _waiting;
+
+  @override
+  void dispose() {
+    _waiting?.cancel();
+    super.dispose();
   }
 
   @override
@@ -94,8 +118,13 @@ class _PressableState extends State<Pressable> {
             target: _down ? 1 : 0,
             stiffness: 520,
             damping: 15,
-            builder: (context, x, child) => Transform.scale(
-                scaleX: 1 + widget.give * 0.5 * x, scaleY: 1 - widget.give * x, child: child),
+            builder: (context, x, child) => Transform(
+              alignment: Alignment.center,
+              transform: Matrix4.translationValues(widget.lunge * x, 0, 0)
+                ..scaleByDouble(
+                    1 + widget.give * 0.5 * x, 1 - widget.give * x, 1, 1),
+              child: child,
+            ),
             child: DecoratedBox(
               position: DecorationPosition.foreground,
               decoration: BoxDecoration(
@@ -125,11 +154,14 @@ class PillButton extends StatelessWidget {
     this.color,
     this.busy = false,
     this.fx,
+    this.beat = false,
   });
 
+  /// See [Pressable.beat].
+  final bool beat;
   final String label;
   final VoidCallback? onTap;
-  final IconData? icon;
+  final Art? icon;
 
   /// Set on the one button of a page that matters most.
   final Color? color;
@@ -148,6 +180,7 @@ class PillButton extends StatelessWidget {
       onTap: enabled ? onTap : null,
       radius: 28,
       fx: fx,
+      beat: beat,
       child: Container(
         constraints: const BoxConstraints(minHeight: 56, minWidth: 56),
         padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 12),
@@ -165,7 +198,7 @@ class PillButton extends StatelessWidget {
                 child: CircularProgressIndicator(strokeWidth: 2.4, color: Look.dim),
               )
             else if (icon != null)
-              Icon(icon, size: 22, color: ink),
+              ArtImage(icon!, size: 26),
             if (icon != null || busy) const SizedBox(width: 8),
             Flexible(
               child: Text(label,
@@ -191,9 +224,34 @@ class RoundButton extends StatelessWidget {
     this.busy = false,
     this.size = 48,
     this.fx,
-  });
+    this.beat = false,
+    this.lunge = 0,
+  }) : plays = null;
 
-  final IconData icon;
+  /// A coin that flips between play and pause. Yellow if [color] is [Look.listen].
+  const RoundButton.coin({
+    super.key,
+    required bool this.plays,
+    required this.label,
+    required this.onTap,
+    this.color,
+    this.size = 72,
+    this.fx,
+  })  : beat = false,
+        lunge = 0,
+        icon = null,
+        active = false,
+        busy = false;
+
+  /// See [Pressable.beat].
+  final bool beat;
+
+  /// See [Pressable.lunge].
+  final double lunge;
+  final Art? icon;
+
+  /// Which side a coin shows.
+  final bool? plays;
 
   /// What it does, for screen readers and the tooltip.
   final String label;
@@ -210,7 +268,6 @@ class RoundButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bright = color != null && color!.computeLuminance() > 0.3;
     return Tooltip(
       message: label,
       excludeFromSemantics: true,
@@ -220,10 +277,16 @@ class RoundButton extends StatelessWidget {
         radius: size / 2,
         give: 0.14,
         fx: fx,
-        child: Container(
+        beat: beat,
+        lunge: lunge,
+        child: icon == null
+            ? Coin(plays: plays!, yellow: color == Look.listen, size: size)
+            : Container(
           width: size,
           height: size,
-          decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+              shape: BoxShape.circle, color: active ? Look.deep : color),
           child: Turning(
             turning: busy,
             child: AnimatedSwitcher(
@@ -234,12 +297,7 @@ class RoundButton extends StatelessWidget {
                 child: RotationTransition(
                     turns: Tween(begin: -0.25, end: 0.0).animate(a), child: child),
               ),
-              child: Icon(
-                icon,
-                key: ValueKey(icon),
-                size: size * 0.54,
-                color: active ? Look.accent : (bright ? Look.onAccent : Look.ink),
-              ),
+              child: ArtImage(icon!, key: ValueKey(icon), size: size * 0.6),
             ),
           ),
         ),
@@ -361,6 +419,51 @@ class _ArriveState extends State<Arrive> with SingleTickerProviderStateMixin {
       );
 }
 
+/// Replaces one page with another: the old one drops back into the bottom edge while
+/// the new one comes up over it. [child] needs a key that says which page it is.
+class Swap extends StatelessWidget {
+  const Swap({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final calm = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    return AnimatedSwitcher(
+      duration: Duration(milliseconds: calm ? 0 : 340),
+      reverseDuration: Duration(milliseconds: calm ? 0 : 240),
+      layoutBuilder: (now, before) =>
+          Stack(fit: StackFit.expand, children: [...before, ?now]),
+      transitionBuilder: (child, a) => AnimatedBuilder(
+        animation: a,
+        child: child,
+        builder: (context, child) {
+          final leaving = a.status == AnimationStatus.reverse;
+          final t = a.value;
+          return IgnorePointer(
+            ignoring: leaving,
+            child: ExcludeSemantics(
+              excluding: leaving,
+              child: Opacity(
+                opacity: leaving ? t * t : easeOut(t),
+                child: Transform.translate(
+                  offset: Offset(0, leaving ? 0 : 44 * (1 - easeBack(t))),
+                  child: Transform.scale(
+                    scale: leaving ? 0.86 + 0.14 * t : 1,
+                    alignment: Alignment.bottomCenter,
+                    child: child,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+      child: child,
+    );
+  }
+}
+
 class SwitchRow extends StatelessWidget {
   const SwitchRow({
     super.key,
@@ -412,13 +515,9 @@ class SwitchRow extends StatelessWidget {
                     color: Color.lerp(Look.track, Look.accent, on),
                     borderRadius: BorderRadius.circular(18),
                   ),
-                  child: Container(
-                    width: 28 + (x - (value ? 1 : 0)).abs() * 12,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      color: Look.ink,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
+                  child: Transform.scale(
+                    scaleX: 1 + (x - (value ? 1 : 0)).abs() * 0.4,
+                    child: const Knob(size: 28),
                   ),
                 );
               },
@@ -452,7 +551,7 @@ class VolumeSlider extends StatefulWidget {
 class _VolumeSliderState extends State<VolumeSlider> with SingleTickerProviderStateMixin {
   static const _thumb = 14.0;
 
-  late final _x = Spring(_fraction, stiffness: 420, damping: 30);
+  late final _x = Spring(_fraction, stiffness: 900, damping: 44);
   late final Ticker _ticker = createTicker(_tick);
   Duration _last = Duration.zero;
   bool _held = false;
@@ -463,6 +562,12 @@ class _VolumeSliderState extends State<VolumeSlider> with SingleTickerProviderSt
   Offset get _at {
     final box = context.box;
     return Offset(box.left + _thumb + _x.x * (box.width - _thumb * 2), box.center.dy);
+  }
+
+  /// Where the thumb is going to stop.
+  Offset get _rest {
+    final box = context.box;
+    return Offset(box.left + _thumb + _x.to * (box.width - _thumb * 2), box.center.dy);
   }
 
   @override
@@ -501,16 +606,16 @@ class _VolumeSliderState extends State<VolumeSlider> with SingleTickerProviderSt
       }
       if (v.abs() > 1.5 && _now - _word > 1.1) {
         _word = _now;
-        FxLayer.of(context).word(zoomWord, _at - const Offset(0, 74), width: 120);
+        final from = _at;
+        FxLayer.of(context).word('ZOOM!', from + const Offset(0, 58),
+            width: 112, say: Say.dash, follow: () => mounted ? _at - from : Offset.zero);
       }
     }
     if (_settle > 0 && _now >= _settle) {
       _settle = 0;
       FxLayer.of(context)
         ..puff(_at + const Offset(-14, 8), size: 7, drift: const Offset(-16, -4))
-        ..puff(_at + const Offset(14, 8), size: 7, drift: const Offset(16, -4))
-        ..wobble(_at)
-        ..wobble(_at, right: false);
+        ..puff(_at + const Offset(14, 8), size: 7, drift: const Offset(16, -4));
     }
     if (_x.still && _settle == 0) {
       _ticker.stop();
@@ -520,7 +625,7 @@ class _VolumeSliderState extends State<VolumeSlider> with SingleTickerProviderSt
   void _change(double value) {
     if (value != widget.value && (value == 0 || value == widget.max)) {
       FxLayer.of(context)
-        ..shards(_at, count: 5, size: 4, direction: value == 0 ? 0 : math.pi)
+        ..shards(_at, count: 5, size: 11, direction: value == 0 ? 0 : math.pi)
         ..ticks(_at, count: 4);
     }
     widget.onChanged!(value);
@@ -532,14 +637,15 @@ class _VolumeSliderState extends State<VolumeSlider> with SingleTickerProviderSt
     FxLayer.of(context).ring(_at, radius: 26, life: 0.35);
   }
 
-  void _drop(double _) {
+  void _drop(double value) {
+    // The last move and the release can come in one frame, before a rebuild.
+    _x.to = (value / widget.max).clamp(0, 1);
     setState(() => _held = false);
     final fx = FxLayer.of(context);
     if (_peak > 0.8 && !fx.calm) {
       fx
-        ..slash(_at, length: 80)
-        ..burst(_at, radius: 26)
-        ..shards(_at, count: 4, size: 4)
+        ..burst(_rest, radius: 26)
+        ..shards(_rest, count: 5, size: 11)
         ..ticks(_at);
       _settle = _now + 0.5;
       _wake();
@@ -578,18 +684,23 @@ class _VolumeSliderState extends State<VolumeSlider> with SingleTickerProviderSt
                 decoration: BoxDecoration(
                     color: widget.color, borderRadius: BorderRadius.circular(6)),
               ),
+              if (widget.max > 1)
+                Positioned(
+                  left: _thumb + (room.maxWidth - _thumb * 2) / widget.max - 1.5,
+                  child: Container(
+                    width: 3,
+                    height: 22,
+                    decoration: BoxDecoration(
+                        color: Look.dim, borderRadius: BorderRadius.circular(2)),
+                  ),
+                ),
               Positioned(
                 left: x,
                 child: Transform(
                   alignment: v > 0 ? Alignment.centerRight : Alignment.centerLeft,
                   transform:
                       Matrix4.diagonal3Values(stretch, 1 / math.sqrt(stretch), 1),
-                  child: Container(
-                    width: _thumb * 2,
-                    height: _thumb * 2,
-                    decoration: const BoxDecoration(
-                        color: Look.ink, shape: BoxShape.circle),
-                  ),
+                  child: const Knob(size: _thumb * 2),
                 ),
               ),
               Positioned(
@@ -841,8 +952,7 @@ class _CopyTextState extends State<CopyText> {
                   style: Look.small),
             ),
             const SizedBox(width: 6),
-            Icon(_copied ? Icons.check_rounded : Icons.copy_rounded,
-                size: 14, color: _copied ? Look.accent : Look.dim),
+            ArtImage(_copied ? Art.check : Art.copy, size: 20),
           ],
         ),
       );
@@ -860,15 +970,13 @@ class Note extends StatelessWidget {
         liveRegion: true,
         child: Arrive(
           from: const Offset(-60, 0),
-          fx: (fx, box) => fx
-            ..lines(box.centerLeft, direction: 0, count: 6, spread: 18)
-            ..wobble(box.centerRight - const Offset(16, 0)),
+          fx: (fx, box) => fx.lines(box.centerLeft, direction: 0, count: 6, spread: 18),
           child: Panel(
           color: const Color(0xFF3A221C),
           padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
           child: Row(
             children: [
-              const Icon(Icons.error_outline_rounded, color: Look.warn),
+              const ArtImage(Art.alert, size: 34),
               const SizedBox(width: 12),
               Expanded(
                 child: Padding(
@@ -878,7 +986,7 @@ class Note extends StatelessWidget {
               ),
               if (onDismiss != null)
                 RoundButton(
-                    icon: Icons.close_rounded,
+                    icon: Art.close,
                     label: 'Dismiss',
                     size: 40,
                     fx: (fx, box) => fx.gone(box),
@@ -922,27 +1030,6 @@ class Steps extends StatelessWidget {
       );
 }
 
-IconData deviceIcon({required bool isPhone}) =>
-    isPhone ? Icons.smartphone_rounded : Icons.laptop_rounded;
-
-/// The square that stands for a device. The same one always has the same colour.
-class DeviceTile extends StatelessWidget {
-  const DeviceTile(this.name, {super.key, required this.isPhone, this.size = 52});
-
-  final String name;
-  final bool isPhone;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-            color: Look.of(name), borderRadius: BorderRadius.circular(size * 0.3)),
-        child: Icon(deviceIcon(isPhone: isPhone), size: size * 0.54, color: Look.ink),
-      );
-}
-
 class DeviceRow extends StatelessWidget {
   const DeviceRow({
     super.key,
@@ -951,12 +1038,16 @@ class DeviceRow extends StatelessWidget {
     this.isPhone = false,
     this.onTap,
     this.fx,
-    this.trailing = const Icon(Icons.chevron_right_rounded, color: Look.dim),
+    this.plays = false,
+    this.trailing = const SizedBox(),
   });
 
   final String name;
   final String detail;
   final bool isPhone;
+
+  /// Whether it is the one that plays, not the one that listens.
+  final bool plays;
   final VoidCallback? onTap;
   final Fx? fx;
   final Widget trailing;
@@ -970,7 +1061,7 @@ class DeviceRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Row(
             children: [
-              DeviceTile(name, isPhone: isPhone),
+              ArtImage(Art.device(isPhone: isPhone, plays: plays), size: 64),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -1038,7 +1129,7 @@ class Stage extends StatelessWidget {
             : SafeArea(
                 minimum: const EdgeInsets.only(bottom: 14),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
                   child: Center(
                     heightFactor: 1,
                     child: ConstrainedBox(
@@ -1047,7 +1138,10 @@ class Stage extends StatelessWidget {
                         decoration: BoxDecoration(
                             color: dockSurface ? Look.card : null,
                             borderRadius: BorderRadius.circular(30)),
-                        child: Padding(padding: const EdgeInsets.all(12), child: dock),
+                        child: Padding(
+                            padding: EdgeInsets.symmetric(
+                                vertical: 12, horizontal: dockSurface ? 12 : 0),
+                            child: dock),
                       ),
                     ),
                   ),

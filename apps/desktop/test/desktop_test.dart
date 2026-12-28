@@ -24,7 +24,8 @@ void main() {
       for (final asset in [
         'assets/art/turn.webp',
         'assets/art/turn_still.webp',
-        'assets/art/rings.webp',
+        'assets/art/fx.webp',
+        for (final a in Art.values) a.asset,
       ]) {
         final data = await rootBundle.load('packages/bmp_ui/$asset');
         expect(data.lengthInBytes, greaterThan(0), reason: asset);

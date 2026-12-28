@@ -42,7 +42,7 @@ class HomePage extends StatelessWidget {
         title: 'Play',
         detail: 'Send this $here\'s sound to another device',
         color: Look.play,
-        icon: Icons.play_arrow_rounded,
+        art: Art.heroPlay,
         fx: (fx, box) => fx.play(box),
         onTap: onSend,
       ),
@@ -51,7 +51,7 @@ class HomePage extends StatelessWidget {
         title: 'Listen',
         detail: 'Hear another device on this $here',
         color: Look.listen,
-        icon: Icons.headphones_rounded,
+        art: Art.heroListen,
         fx: (fx, box) => fx.listen(box),
         onTap: onPlay,
       ),
@@ -61,7 +61,7 @@ class HomePage extends StatelessWidget {
       align: MediaQuery.sizeOf(context).width < 700 ? null : MainAxisAlignment.center,
       leading: Row(
         children: [
-          const Logo(size: 40),
+          const ArtImage(Art.rings, size: 40),
           const SizedBox(width: 8),
           Text('BMP', style: Look.title),
         ],
@@ -69,7 +69,7 @@ class HomePage extends StatelessWidget {
       actions: [
         RoundButton(
           key: const Key('settings'),
-          icon: Icons.settings_rounded,
+          icon: Art.gear,
           label: 'Settings',
           color: Look.card,
           fx: (fx, box) => fx.open(box),
@@ -87,7 +87,7 @@ class HomePage extends StatelessWidget {
               onTap: onLast,
               trailing: const Padding(
                 padding: EdgeInsets.only(right: 6),
-                child: Icon(Icons.play_circle_rounded, size: 40, color: Look.play),
+                child: Coin(plays: true, yellow: false, size: 48),
               ),
             ),
       children: [
@@ -112,13 +112,13 @@ class HomePage extends StatelessWidget {
   }
 }
 
-class _Choice extends StatelessWidget {
+class _Choice extends StatefulWidget {
   const _Choice({
     super.key,
     required this.title,
     required this.detail,
     required this.color,
-    required this.icon,
+    required this.art,
     required this.fx,
     required this.onTap,
   });
@@ -126,43 +126,55 @@ class _Choice extends StatelessWidget {
   final String title;
   final String detail;
   final Color color;
-  final IconData icon;
+  final Art art;
   final Fx fx;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => Pressable(
-        onTap: onTap,
+  State<_Choice> createState() => _ChoiceState();
+}
+
+class _ChoiceState extends State<_Choice> {
+  /// Where the pointer is across the card, from -1 to 1.
+  double? _lean;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+        onHover: (e) => setState(
+            () => _lean = (e.localPosition.dx / context.size!.width * 2 - 1).clamp(-1, 1)),
+        onExit: (_) => setState(() => _lean = null),
+        child: Pressable(
+        onTap: widget.onTap,
         radius: 32,
-        fx: fx,
+        fx: widget.fx,
+        beat: true,
         child: Container(
           constraints: const BoxConstraints(minHeight: 208),
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.fromLTRB(24, 16, 14, 16),
           decoration:
-              BoxDecoration(color: color, borderRadius: BorderRadius.circular(32)),
+              BoxDecoration(color: widget.color, borderRadius: BorderRadius.circular(32)),
           child: Row(
             children: [
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title,
+                    Text(widget.title,
                         style: Look.display.copyWith(fontSize: 46, color: Look.onAccent)),
                     const SizedBox(height: 6),
-                    Text(detail, style: Look.body.copyWith(color: Look.onAccent)),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 170),
+                      child: Text(widget.detail,
+                          style: Look.body.copyWith(color: Look.onAccent)),
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(width: 16),
-              Container(
-                width: 92,
-                height: 92,
-                decoration:
-                    const BoxDecoration(color: Look.onAccent, shape: BoxShape.circle),
-                child: Icon(icon, size: 52, color: color),
-              ),
+              const SizedBox(width: 8),
+              Hero3d(widget.art,
+                  size: 150, lean: _lean, phase: widget.art == Art.heroPlay ? 0 : 0.35),
             ],
           ),
         ),
-      );
+      ));
 }

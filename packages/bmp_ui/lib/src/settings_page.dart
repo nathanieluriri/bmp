@@ -10,6 +10,7 @@ import 'dart:math' as math;
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
 
+import 'art.dart';
 import 'controls.dart';
 import 'effects.dart';
 import 'motion.dart';
@@ -79,7 +80,7 @@ class _SettingsPageState extends State<SettingsPage> {
           return Stage(
             leading: RoundButton(
               key: const Key('settings-back'),
-              icon: Icons.arrow_back_rounded,
+              icon: Art.back,
               label: 'Back',
               color: Look.card,
               fx: (fx, box) => fx.back(box),
@@ -134,7 +135,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                       RoundButton(
                         key: const Key('refresh-devices'),
-                        icon: Icons.refresh_rounded,
+                        icon: Art.refresh,
                         label: 'Look for outputs again',
                         size: 44,
                         fx: (fx, box) => fx.looked(box),
@@ -146,11 +147,16 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
               if (trusted.isNotEmpty) ...[
                 _title('Can play here without asking again'),
-                for (final t in trusted) _allowed(t),
-                const SizedBox(height: 14),
+                Panel(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
+                  child: Column(children: [for (final t in trusted) _allowed(t)]),
+                ),
               ],
               if (settings.hubs.isNotEmpty) ...[
                 _title('Played on before'),
+                Panel(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
+                  child: Column(children: [
                 for (final h in settings.hubs)
                   DeviceRow(
                     key: Key('used-${h.address}'),
@@ -160,7 +166,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     trailing: _forget(
                         h.name, () => setState(() => settings.forget(h))),
                   ),
-                const SizedBox(height: 14),
+                ])),
               ],
               const SizedBox(height: 10),
               Pressable(
@@ -185,7 +191,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         damping: 16,
                         builder: (context, turns, child) =>
                             Transform.rotate(angle: turns * 2 * math.pi, child: child),
-                        child: const Icon(Icons.expand_more_rounded, color: Look.dim),
+                        child: const ArtImage(Art.expand, size: 28),
                       ),
                     ],
                   ),
@@ -255,7 +261,7 @@ class _SettingsPageState extends State<SettingsPage> {
               damping: 14,
               builder: (context, x, child) => Transform.scale(
                   scale: x.clamp(0, 1.4), child: child),
-              child: const Icon(Icons.check_circle_rounded, size: 28, color: Look.accent),
+              child: const ArtImage(Art.check, size: 36),
             ),
           ],
         ),
@@ -265,7 +271,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _forget(String name, VoidCallback onTap) => RoundButton(
         key: Key('forget-$name'),
-        icon: Icons.close_rounded,
+        icon: Art.close,
         label: 'Forget $name',
         size: 44,
         fx: (fx, box) => fx.gone(box),
@@ -281,6 +287,7 @@ class _SettingsPageState extends State<SettingsPage> {
       name: name,
       detail: 'Allowed',
       isPhone: true,
+      plays: true,
       trailing: parts == null
           ? const SizedBox()
           : _forget(name, () => hub.forget(parts[2]!)),

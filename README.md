@@ -92,7 +92,8 @@ packages/bmp_ui/               the whole UI, shared by both apps
   lib/src/source_page.dart     choose a device, compare the numbers, sending
   lib/src/settings_page.dart   delay, output, trusted devices, connection details
   lib/src/theme.dart           flat colours (teal plays, yellow listens) and Figtree
-  lib/src/art.dart             the logo, and the drawing of sound going from one device to another
+  lib/src/art.dart             the 3D icons, coins and devices, and sound going from one device to another
+  lib/src/art_atlas.g.dart     where each effect piece is in fx.webp, written by tool/art/pack.py
   lib/src/{controls,effects,motion}.dart   controls, Sakuga VFX effects, springs
 apps/desktop/                  Windows shell
   windows/CMakeLists.txt       builds cargo + copies bmp_bridge.dll next to the exe
@@ -312,6 +313,7 @@ skips consent for load testing only.
 
 ## Credits
 
-The look and the effects are ported from [Sakuga VFX](https://sakuga-vfx.vercel.app/gallery/)
+The 3D art is rendered with Blender from the models in [`tool/art`](tool/art/README.md),
+using outlines from Material Icons (Apache 2.0) and Bangers (OFL). The effects grew out of [Sakuga VFX](https://sakuga-vfx.vercel.app/gallery/)
 by Justin Finkelman (MIT, notice in `packages/bmp_ui/THIRD_PARTY.txt`, also shown in the
 app's licences). Ideas, but no code, came from Jellyfin, jellyfin-android and Fishbowl.
