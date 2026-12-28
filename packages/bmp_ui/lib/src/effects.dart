@@ -604,7 +604,7 @@ class FxController extends ChangeNotifier {
     final rays = [
       for (var i = 0; i < 14; i++) (i / 14 * _tau + _rnd(-0.15, 0.15), _rnd(110, 190), _rnd(0, 0.12)),
     ];
-    _add(0.41, then: () {
+    _add(0.4, then: () {
       burst(middle, radius: 72);
       bolts(box);
       shards(middle, count: 14, speed: 460, size: 18, arc: math.pi * 1.6, floor: box.bottom + 60);

@@ -432,19 +432,24 @@ class _ArriveState extends State<Arrive> with SingleTickerProviderStateMixin {
       );
 }
 
-/// Replaces one page with another: the old one drops back into the bottom edge while
-/// the new one comes up over it. [child] needs a key that says which page it is.
+/// Replaces one page with another. The hit knocks the old one out before the new one
+/// comes up, so that two pages can never be read at once.
+/// [child] needs a key that says which page it is.
 class Swap extends StatelessWidget {
   const Swap({super.key, required this.child});
 
   final Widget child;
 
+  /// How long the old page takes to go, and the new one waits, in milliseconds.
+  static const out = 100;
+  static const _in = 360;
+
   @override
   Widget build(BuildContext context) {
     final calm = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     return AnimatedSwitcher(
-      duration: Duration(milliseconds: calm ? 0 : 340),
-      reverseDuration: Duration(milliseconds: calm ? 0 : 240),
+      duration: Duration(milliseconds: calm ? 0 : _in),
+      reverseDuration: Duration(milliseconds: calm ? 0 : out),
       layoutBuilder: (now, before) =>
           Stack(fit: StackFit.expand, children: [...before, ?now]),
       transitionBuilder: (child, a) => AnimatedBuilder(
@@ -452,17 +457,18 @@ class Swap extends StatelessWidget {
         child: child,
         builder: (context, child) {
           final leaving = a.status == AnimationStatus.reverse;
-          final t = a.value;
+          final t = leaving ? a.value : (a.value * _in - out) / (_in - out);
+          final come = t.clamp(0.0, 1.0);
           return IgnorePointer(
             ignoring: leaving,
             child: ExcludeSemantics(
               excluding: leaving,
               child: Opacity(
-                opacity: leaving ? t * t : easeOut(t),
+                opacity: leaving ? t : (t > 0 ? 1 : 0),
                 child: Transform.translate(
-                  offset: Offset(0, leaving ? 0 : 44 * (1 - easeBack(t))),
+                  offset: Offset(0, leaving ? 0 : 64 * (1 - easeBack(come))),
                   child: Transform.scale(
-                    scale: leaving ? 0.86 + 0.14 * t : 1,
+                    scale: leaving ? 0.8 + 0.2 * t : 0.94 + 0.06 * easeBack(come),
                     alignment: Alignment.bottomCenter,
                     child: child,
                   ),

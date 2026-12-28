@@ -12,6 +12,7 @@ import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
 
 import 'art.dart';
+import 'controls.dart';
 import 'effects.dart';
 import 'home_page.dart';
 import 'hub_page.dart';
@@ -258,7 +259,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   }
 
   void _openSettings() => Navigator.of(context).push(PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 240),
+        transitionDuration: const Duration(milliseconds: 320),
         reverseTransitionDuration: const Duration(milliseconds: 200),
         pageBuilder: (_, _, _) => SettingsPage(
           hub: _hub,
@@ -266,20 +267,15 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
           platform: app.platform,
           settings: _settings,
         ),
-        transitionsBuilder: (_, a, _, child) => _slide(child, a),
+        transitionsBuilder: (_, a, _, child) => SlideTransition(
+          position: Tween(begin: const Offset(0, 1), end: Offset.zero).animate(
+              CurvedAnimation(
+                  parent: a, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic)),
+          child: child,
+        ),
       )).then((_) {
         if (mounted) setState(() {});
       });
-
-  static Widget _slide(Widget child, Animation<double> a) => FadeTransition(
-        opacity: a,
-        child: SlideTransition(
-          position: Tween(begin: const Offset(0, 0.06), end: Offset.zero)
-              .chain(CurveTween(curve: Curves.easeOutBack))
-              .animate(a),
-          child: child,
-        ),
-      );
 
   Widget _page() => switch (_place) {
         _Place.home => HomePage(
@@ -330,11 +326,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         },
         child: child!,
       ),
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 240),
-        transitionBuilder: _slide,
-        child: _page(),
-      ),
+      child: ColoredBox(color: Look.page, child: Swap(child: _page())),
     );
     return app.intro && !_resumed
         ? Intro(ready: _splash, child: page)

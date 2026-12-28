@@ -16,7 +16,6 @@ import 'package:flutter/material.dart';
 import 'art.dart';
 import 'controls.dart';
 import 'effects.dart';
-import 'motion.dart';
 import 'theme.dart';
 
 class HubPage extends StatelessWidget {
@@ -62,7 +61,7 @@ class HubPage extends StatelessWidget {
                 reverseDuration: Duration(
                     milliseconds: MediaQuery.maybeDisableAnimationsOf(context) ?? false
                         ? 0
-                        : 280),
+                        : Swap.out),
                 // It takes the hit of its button and flies at the viewer.
                 transitionBuilder: (child, a) => AnimatedBuilder(
                   animation: a,
@@ -71,7 +70,7 @@ class HubPage extends StatelessWidget {
                     ignoring: a.status == AnimationStatus.reverse,
                     child: Opacity(
                       opacity: a.value,
-                      child: Transform.scale(scale: 1 + easeOut(1 - a.value) * 0.22, child: child),
+                      child: Transform.scale(scale: 1 + (1 - a.value) * 0.25, child: child),
                     ),
                   ),
                 ),
