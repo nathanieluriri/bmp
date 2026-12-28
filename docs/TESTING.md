@@ -311,7 +311,7 @@ Added by the rebuild in §D. None of these has run on hardware:
 | Pause is silent at once, from either end | **NOT TESTED** (audibility) | The hub's playout reaching silence is unit-tested; the ear and the media keys are not. |
 | The phone as a hub, screen off, app swiped away | **NOT TESTED** | Runbook step 7. |
 | The PC as a source (WASAPI loopback) | **NOT TESTED** | Cross-compiled only. Runbook step 7. |
-| Silencing the PC while it sends | **PASS** on a virtual sound card, laptop **NOT TESTED** | The `silence` job of the windows workflow, on demand: a steady tone, the output muted, 8 000 ms captured in 8 000 with no silent block, and the mute given back (`tests/silence.rs`). A laptop whose driver mutes its own loopback still has to be tried. Runbook step 7. |
+| Silencing the PC while it sends | **PASS** on a virtual sound card, laptop **NOT TESTED** | The `silence` job of the windows workflow, on demand: a steady tone, the output muted, 8 000 ms captured in 8 000 with no silent block, and the mute given back, also after a crash and when the other side ends it (`tests/silence.rs`). That card's own loopback survives the mute too, so it does not have the fault this works around. A laptop whose driver does mute it still has to be tried. Runbook step 7. |
 | Fewer dropouts on real Wi-Fi | **NOT TESTED** | Compare `repaired`, `lost` and `dropouts` under "Under the hood" after 30 minutes. |
 
 ### Things to look for that the container cannot show you
