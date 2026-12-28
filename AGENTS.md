@@ -208,7 +208,8 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
    the taskbar button; clicking it must bring the request forward.
    Then tap **Mute here** on the PC: its speakers must go silent while the phone keeps
    playing, and come back after Stop and after closing the window. If the PC says it
-   stays on instead, note the sound card: its driver mutes the capture too.
+   cannot go quiet, note the sound card and the Windows version. The `Silence this PC`
+   job of the windows workflow checks the same on a virtual sound card, on demand.
    On Android 16, sending must show a "Sharing" chip in the status bar.
 8. If nothing is audible, run `bmp-cli.exe hub --record %TEMP%\hub.wav --seconds 20`
    and keep the file.

@@ -238,7 +238,12 @@ jobs:
           Start-Sleep 15
           Get-Content tone.err
           $env:RUST_LOG = 'info'
-          cargo test -p bmp-audio-engine --test silence --locked -- --ignored --nocapture
-          $code = $LASTEXITCODE
+          function Listen($test) {
+            cargo test -p bmp-audio-engine --test silence --locked -- --ignored --nocapture --exact $test
+            if ($LASTEXITCODE -ne 0) { $script:failed = $true }
+          }
+          Listen the_outputs_own_loopback_under_the_same_mute
+          Listen the_output_is_muted_and_the_capture_still_hears
           Stop-Process $tone
-          exit $code
+          Listen the_mute_is_left_alone_while_nothing_plays
+          if ($failed) { exit 1 }

@@ -51,3 +51,59 @@ fn the_output_is_muted_and_the_capture_still_hears() {
     assert_eq!((back.3, back.4), (Some(false), Local::Audible));
     assert!(back.2 > 0.01);
 }
+
+/// What the capture would be without going around the driver.
+#[test]
+#[ignore = "needs a sound card and a tone"]
+fn the_outputs_own_loopback_under_the_same_mute() {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let output = cpal::default_host().default_output_device().unwrap();
+    let format: cpal::StreamConfig = output.default_output_config().unwrap().into();
+    let peak = Arc::new(Mutex::new(0f32));
+    let p = peak.clone();
+    let stream = output
+        .build_input_stream(
+            &format,
+            move |d: &[f32], _: &_| {
+                let mut p = p.lock().unwrap();
+                *p = d.iter().fold(*p, |a, s| a.max(s.abs()));
+            },
+            |e| println!("{e}"),
+            None,
+        )
+        .unwrap();
+    stream.play().unwrap();
+    let mute = Endpoint::default_output();
+    for on in [false, true, false] {
+        mute.set(on);
+        std::thread::sleep(Duration::from_millis(500));
+        *peak.lock().unwrap() = 0.0;
+        std::thread::sleep(Duration::from_secs(2));
+        println!(
+            "loopback of the output, muted {on}: peak {:.3}, a program is playing {:?}",
+            peak.lock().unwrap(),
+            mute.playing()
+        );
+        assert_eq!(mute.playing(), Some(true));
+    }
+}
+
+#[test]
+#[ignore = "needs a sound card and nothing playing"]
+fn the_mute_is_left_alone_while_nothing_plays() {
+    let taken = Arc::new(Mutex::new(0usize));
+    let sink = taken.clone();
+    let tap = Loopback::start(Box::new(move |pcm| *sink.lock().unwrap() += pcm.len()), || {}).unwrap();
+    tap.set_quiet(true);
+    std::thread::sleep(Duration::from_secs(1));
+    let mute = Endpoint::default_output();
+    let mut open = 0;
+    for _ in 0..1_500 {
+        open += (mute.get() != Some(true)) as u32;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    println!("{} ms captured, not muted at {open} of 1500 looks", *taken.lock().unwrap() / 96);
+    assert_eq!(open, 0);
+    drop(tap);
+    assert_eq!(mute.get(), Some(false), "the sound has to come back");
+}

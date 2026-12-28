@@ -1,8 +1,7 @@
 //! Silence this computer's own output while what it plays is sent elsewhere.
 //!
-//! Windows takes the loopback copy before the endpoint's mute, unless the driver
-//! mutes in hardware or lower down, and then the capture goes silent as well. That
-//! cannot be asked for, only heard, so [`Quiet`] listens and gives up if it must.
+//! The capture is supposed to go on, but a driver can mute it as well. That cannot
+//! be asked for, only heard, so [`Quiet`] listens and gives up if it must.
 
 use std::time::{Duration, Instant};
 
@@ -10,6 +9,10 @@ use std::time::{Duration, Instant};
 pub trait Mute {
     fn get(&self) -> Option<bool>;
     fn set(&self, on: bool) -> bool;
+    /// Whether a program is playing something right now, muted or not.
+    fn playing(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// What the capture delivered since the last look.
@@ -126,6 +129,10 @@ impl<M: Mute> Quiet<M> {
         }
         let silent_for = now.duration_since(*self.silent_since.get_or_insert(now));
         if self.phase == Phase::Muted && silent_for >= self.patience {
+            if self.mute.playing() == Some(false) {
+                self.silent_since = None;
+                return;
+            }
             self.mute.set(false);
             self.enter(Phase::Checking, now);
         } else if self.phase == Phase::Confirming && silent_for >= DOUBT {
@@ -154,43 +161,66 @@ pub use endpoint::Endpoint;
 
 #[cfg(all(windows, feature = "device"))]
 mod endpoint {
-    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
     use windows::Win32::Media::Audio::{
-        eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+        eConsole, eRender, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
     };
 
     /// The default output's own mute, the one the Windows volume panel shows.
-    pub struct Endpoint(Option<IAudioEndpointVolume>);
+    pub struct Endpoint {
+        volume: Option<IAudioEndpointVolume>,
+        programs: Option<IAudioSessionManager2>,
+    }
 
     impl Endpoint {
         pub fn default_output() -> Self {
             // SAFETY: plain COM calls. Nothing is shared with another thread, and
             // initialising twice, as cpal does too, only counts up.
-            Self(unsafe {
+            unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                    .and_then(|e| e.GetDefaultAudioEndpoint(eRender, eConsole))
-                    .and_then(|d| d.Activate(CLSCTX_ALL, None))
-                    .map_err(|e| log::warn!("bmp: no mute on this output: {e}"))
-                    .ok()
-            })
+                let output =
+                    CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                        .and_then(|e| e.GetDefaultAudioEndpoint(eRender, eConsole));
+                Self {
+                    volume: output
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|d| d.Activate(CLSCTX_ALL, None))
+                        .map_err(|e| log::warn!("bmp: no mute on this output: {e}"))
+                        .ok(),
+                    programs: output.and_then(|d| d.Activate(CLSCTX_ALL, None)).ok(),
+                }
+            }
         }
     }
 
     impl super::Mute for Endpoint {
         fn get(&self) -> Option<bool> {
             // SAFETY: the interface is alive for as long as `self` is.
-            unsafe { self.0.as_ref()?.GetMute() }.ok().map(|m| m.as_bool())
+            unsafe { self.volume.as_ref()?.GetMute() }.ok().map(|m| m.as_bool())
         }
 
         fn set(&self, on: bool) -> bool {
             // SAFETY: as above, and a null event context is allowed.
-            self.0
+            self.volume
                 .as_ref()
                 .is_some_and(|v| unsafe { v.SetMute(on, std::ptr::null()) }.is_ok())
+        }
+
+        fn playing(&self) -> Option<bool> {
+            // SAFETY: as above.
+            unsafe {
+                let programs = self.programs.as_ref()?.GetSessionEnumerator().ok()?;
+                let peak = |i| {
+                    let meter: IAudioMeterInformation = programs.GetSession(i).ok()?.cast().ok()?;
+                    meter.GetPeakValue().ok()
+                };
+                Some((0..programs.GetCount().ok()?).any(|i| peak(i).is_some_and(|p| p > 1e-4)))
+            }
         }
     }
 }
@@ -224,7 +254,7 @@ mod tests {
     use std::rc::Rc;
 
     #[derive(Clone)]
-    struct Fake(Rc<Cell<bool>>);
+    struct Fake(Rc<Cell<bool>>, Option<bool>);
 
     impl Mute for Fake {
         fn get(&self) -> Option<bool> {
@@ -234,6 +264,10 @@ mod tests {
         fn set(&self, on: bool) -> bool {
             self.0.set(on);
             true
+        }
+
+        fn playing(&self) -> Option<bool> {
+            self.1
         }
     }
 
@@ -245,10 +279,14 @@ mod tests {
 
     impl Bench {
         fn new(muted: bool) -> Self {
+            Self::with_meter(muted, None)
+        }
+
+        fn with_meter(muted: bool, playing: Option<bool>) -> Self {
             let muted = Rc::new(Cell::new(muted));
             let now = Instant::now();
             Self {
-                quiet: Quiet::new(Fake(muted.clone()), now),
+                quiet: Quiet::new(Fake(muted.clone(), playing), now),
                 muted,
                 now,
             }
@@ -304,6 +342,21 @@ mod tests {
         let mut b = Bench::new(false);
         assert_eq!(b.run(60_000, |_| Heard::Nothing), 0);
         assert!(b.quiet.silent());
+    }
+
+    /// The volume icon in the taskbar would flicker otherwise.
+    #[test]
+    fn a_capture_that_delivers_zeros_while_nothing_plays_leaves_it_muted() {
+        let mut b = Bench::with_meter(false, Some(false));
+        assert_eq!(b.run(60_000, |_| Heard::Silence), 0);
+        assert!(b.quiet.silent());
+    }
+
+    #[test]
+    fn a_silent_capture_of_a_playing_program_is_still_checked() {
+        let mut b = Bench::with_meter(false, Some(true));
+        b.run(5_000, |muted| if muted { Heard::Silence } else { Heard::Sound });
+        assert!(b.quiet.refused());
     }
 
     #[test]
