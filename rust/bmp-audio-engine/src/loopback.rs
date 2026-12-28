@@ -2,7 +2,10 @@
 //!
 //! WASAPI hands out the mix of an output endpoint when an *input* stream is opened
 //! on it. It is shared mode like everything else here, so nothing the user hears
-//! changes, unless they ask for silence here ([`crate::quiet`]). No data arrives while nothing plays.
+//! changes. No data arrives while nothing plays.
+//!
+//! When they ask for silence here ([`crate::quiet`]), the capture moves away from the
+//! endpoint first, because some drivers mute their loopback with the speakers.
 
 use bmp_common::BmpResult;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
@@ -105,9 +108,22 @@ fn run(mut on_pcm: OnPcm, mut idle: impl FnMut(), shared: &Shared) {
     });
     let on_pcm = Arc::new(Mutex::new(on_pcm));
     let watch = crate::devices::DefaultWatch::spawn();
+    let mut has_process_tap = true;
     while !shared.stop.load(Ordering::Relaxed) {
         let broken = Arc::new(AtomicBool::new(false));
-        let opened = open(on_pcm.clone(), broken.clone());
+        let quietly = shared.quiet_request.load(Ordering::Relaxed) != 0;
+        let mut opened = Err(String::new());
+        if quietly && has_process_tap {
+            opened = open_process_tap(on_pcm.clone(), broken.clone());
+            if let Err(e) = &opened {
+                log::info!("bmp: capturing the output instead of the programs: {e}");
+                has_process_tap = false;
+            }
+        }
+        let beside_the_driver = opened.is_ok();
+        if !beside_the_driver {
+            opened = open(on_pcm.clone(), broken.clone());
+        }
         if let Ok(mut e) = shared.error.lock() {
             *e = opened.as_ref().err().cloned();
         }
@@ -120,6 +136,9 @@ fn run(mut on_pcm: OnPcm, mut idle: impl FnMut(), shared: &Shared) {
             idle();
             let now = std::time::Instant::now();
             let request = shared.quiet_request.load(Ordering::Relaxed);
+            if request != 0 && has_process_tap && !beside_the_driver {
+                break;
+            }
             if request != answered && opened.is_ok() {
                 answered = request;
                 // The old one gives its mute back before a new one looks at it.
@@ -145,9 +164,40 @@ fn run(mut on_pcm: OnPcm, mut idle: impl FnMut(), shared: &Shared) {
                 break;
             }
         }
-        if let Ok((stream, _)) = opened {
+        // The sound comes back here before the capture ends.
+        drop(quiet);
+        if let Ok((Tap::Output(stream), _)) = &opened {
             let _ = stream.pause();
         }
+    }
+}
+
+#[cfg(feature = "device")]
+enum Tap {
+    Output(cpal::Stream),
+    #[cfg(windows)]
+    Processes(#[allow(dead_code)] crate::process_tap::ProcessTap),
+}
+
+/// The name is of the output that has to be muted.
+#[cfg(feature = "device")]
+fn open_process_tap(
+    on_pcm: Arc<Mutex<OnPcm>>,
+    broken: Arc<AtomicBool>,
+) -> Result<(Tap, String), String> {
+    #[cfg(windows)]
+    {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        let output = cpal::default_host()
+            .default_output_device()
+            .ok_or("this computer has no audio output to capture")?;
+        let tap = crate::process_tap::ProcessTap::start(on_pcm, broken)?;
+        Ok((Tap::Processes(tap), output.name().unwrap_or_default()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (on_pcm, broken);
+        Err("only on Windows".into())
     }
 }
 
@@ -155,7 +205,7 @@ fn run(mut on_pcm: OnPcm, mut idle: impl FnMut(), shared: &Shared) {
 fn open(
     on_pcm: Arc<Mutex<OnPcm>>,
     broken: Arc<AtomicBool>,
-) -> Result<(cpal::Stream, String), String> {
+) -> Result<(Tap, String), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     let device = cpal::default_host()
         .default_output_device()
@@ -187,7 +237,7 @@ fn open(
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, name))
+    Ok((Tap::Output(stream), name))
 }
 
 /// Any device layout to canonical stereo.

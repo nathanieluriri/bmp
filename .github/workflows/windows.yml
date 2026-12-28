@@ -178,3 +178,67 @@ jobs:
           name: bmp-desktop-windows
           path: apps/desktop/build/windows/x64/runner/Release
           if-no-files-found: error
+
+  # The runner has no sound card, so this installs a virtual one. By default its
+  # driver keeps its loopback silent, which is the fault that BMP has to get around.
+  # Only on demand: it depends on a download from somebody else.
+  silence:
+    name: Silence this PC, on a real Windows sound stack
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the test
+        run: cargo test -p bmp-audio-engine --test silence --no-run --locked
+
+      - name: Install a virtual sound card
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip -OutFile cable.zip
+          Expand-Archive cable.zip cable
+          Get-ChildItem cable -Filter *.cat | ForEach-Object {
+            $cert = (Get-AuthenticodeSignature $_.FullName).SignerCertificate
+            if ($cert) {
+              Export-Certificate -Cert $cert -FilePath publisher.cer | Out-Null
+              Import-Certificate -FilePath publisher.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+            }
+          }
+          $setup = Start-Process cable\VBCABLE_Setup_x64.exe -ArgumentList '-i', '-h' -PassThru
+          if (-not $setup.WaitForExit(90000)) { $setup.Kill(); Write-Output 'the setup did not end by itself' }
+          Set-Service Audiosrv -StartupType Automatic
+          Restart-Service AudioEndpointBuilder -Force
+          Start-Service Audiosrv
+          Start-Sleep 5
+          Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Format-Table -AutoSize
+          Get-ComputerInfo -Property OsName, OsBuildNumber | Format-List
+
+      - name: Mute the output and listen to the capture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          $rate = 48000; $seconds = 10
+          $s = New-Object IO.MemoryStream; $w = New-Object IO.BinaryWriter $s
+          $bytes = $rate * $seconds * 2
+          $w.Write([Text.Encoding]::ASCII.GetBytes('RIFF')); $w.Write([int](36 + $bytes))
+          $w.Write([Text.Encoding]::ASCII.GetBytes('WAVEfmt ')); $w.Write(16); $w.Write([int16]1); $w.Write([int16]1)
+          $w.Write($rate); $w.Write($rate * 2); $w.Write([int16]2); $w.Write([int16]16)
+          $w.Write([Text.Encoding]::ASCII.GetBytes('data')); $w.Write([int]$bytes)
+          for ($i = 0; $i -lt $rate * $seconds; $i++) { $w.Write([int16](8000 * [Math]::Sin($i * 2 * [Math]::PI * 440 / $rate))) }
+          $s.Position = 0
+          $p = New-Object Media.SoundPlayer $s
+          $p.PlayLooping()
+          Start-Sleep 600
+          '@ | Set-Content tone.ps1
+          $tone = Start-Process powershell -ArgumentList '-ExecutionPolicy', 'Bypass', '-File', 'tone.ps1' -PassThru -RedirectStandardError tone.err
+          Start-Sleep 15
+          Get-Content tone.err
+          $env:RUST_LOG = 'info'
+          cargo test -p bmp-audio-engine --test silence --locked -- --ignored --nocapture
+          $code = $LASTEXITCODE
+          Stop-Process $tone
+          exit $code

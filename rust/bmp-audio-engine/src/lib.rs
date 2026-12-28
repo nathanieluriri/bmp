@@ -32,6 +32,8 @@ pub mod engine;
 pub mod generator;
 pub mod jitter;
 pub mod loopback;
+#[cfg(all(windows, feature = "device"))]
+mod process_tap;
 pub mod quiet;
 pub mod mixer;
 pub mod resample;
