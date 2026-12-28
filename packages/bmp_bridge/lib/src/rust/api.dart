@@ -104,6 +104,11 @@ SourceStateDto sourceState() => RustLib.instance.api.crateApiSourceState();
 void pauseSource({required bool on_}) =>
     RustLib.instance.api.crateApiPauseSource(on_: on_);
 
+/// Silence this computer's own output while it sends. Its sound comes back when the
+/// sending stops. Phones do this themselves.
+void quietSource({required bool on_}) =>
+    RustLib.instance.api.crateApiQuietSource(on_: on_);
+
 /// Stop sending and say goodbye so the hub's row clears at once.
 Future<SourceStateDto> stopSource() =>
     RustLib.instance.api.crateApiStopSource();
@@ -872,6 +877,12 @@ class SourceStateDto {
   /// Buffer the hub asked for.
   final int bufferMs;
 
+  /// This computer's own output is muted while it sends.
+  final bool silentHere;
+
+  /// Muting it was asked for, but it would silence the other device as well.
+  final bool quietRefused;
+
   const SourceStateDto({
     required this.running,
     required this.state,
@@ -892,6 +903,8 @@ class SourceStateDto {
     required this.paused,
     required this.idle,
     required this.bufferMs,
+    required this.silentHere,
+    required this.quietRefused,
   });
 
   static Future<SourceStateDto> default_() =>
@@ -917,7 +930,9 @@ class SourceStateDto {
       level.hashCode ^
       paused.hashCode ^
       idle.hashCode ^
-      bufferMs.hashCode;
+      bufferMs.hashCode ^
+      silentHere.hashCode ^
+      quietRefused.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -942,5 +957,7 @@ class SourceStateDto {
           level == other.level &&
           paused == other.paused &&
           idle == other.idle &&
-          bufferMs == other.bufferMs;
+          bufferMs == other.bufferMs &&
+          silentHere == other.silentHere &&
+          quietRefused == other.quietRefused;
 }

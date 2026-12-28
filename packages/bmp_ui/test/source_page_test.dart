@@ -64,8 +64,15 @@ class FakePhone extends BmpPlatform {
       'hub:${news.playing.join('+')}:${news.held}:${news.asking}:${news.code}');
 }
 
+class FakePc extends FakePhone {
+  @override
+  bool get isPhone => false;
+}
+
 class Harness {
-  final phone = FakePhone();
+  Harness(this.phone);
+
+  final FakePhone phone;
   final settings = BmpSettings('');
   late final FakeBmpBackend backend;
   late final SourceController source;
@@ -81,11 +88,12 @@ Future<void> settle(WidgetTester tester) async {
 Future<Harness> mount(
   WidgetTester tester, {
   SourceStateDto? state,
+  FakePhone? platform,
   void Function(Harness)? before,
 }) async {
   await tester.binding.setSurfaceSize(const Size(500, 1600));
   addTearDown(() => tester.binding.setSurfaceSize(null));
-  final h = Harness();
+  final h = Harness(platform ?? FakePhone());
   h.backend = FakeBmpBackend(source: state);
   h.source = SourceController(h.backend,
       identity: 'device-42',
@@ -233,6 +241,35 @@ void main() {
     await tester.tap(find.byKey(const Key('quiet')));
     await settle(tester);
     expect(h.phone.calls, contains('quiet:true'));
+    expect(h.settings.quiet, isTrue);
+  });
+
+  testWidgets('a PC can be silenced, and says so only once it is', (tester) async {
+    final h = await mount(tester,
+        platform: FakePc(), state: fakeSourceState(silentHere: false));
+    expect(find.byTooltip('Silence this PC while sending'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('quiet')));
+    await settle(tester);
+    expect(h.phone.calls, contains('quiet:true'));
+    expect(find.byKey(const Key('silent-here')), findsNothing);
+
+    h.backend.sourceStateValue = fakeSourceState(silentHere: true);
+    h.source.refresh();
+    await settle(tester);
+    expect(find.textContaining('This PC is silent'), findsOneWidget);
+  });
+
+  testWidgets('a PC that cannot be silenced says why, and can be asked again',
+      (tester) async {
+    final h = await mount(tester,
+        platform: FakePc(),
+        state: fakeSourceState(quietRefused: true),
+        before: (h) => h.settings.quiet = true);
+    expect(find.byKey(const Key('quiet-refused')), findsOneWidget);
+    expect(find.text('Also here'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('quiet')));
+    await settle(tester);
+    expect(h.phone.calls, ['quiet:true']);
     expect(h.settings.quiet, isTrue);
   });
 

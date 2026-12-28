@@ -375,7 +375,8 @@ class _SourcePageState extends State<SourcePage> {
   Widget _live() {
     final s = source.state!;
     final name = s.hubName.isEmpty ? s.hub : s.hubName;
-    final quiet = widget.settings.quiet;
+    final here = widget.platform.isPhone ? 'phone' : 'PC';
+    final quiet = widget.settings.quiet && !s.quietRefused;
     final silent = s.paused || s.idle;
     return Stage(
       color: Look.of(name),
@@ -411,22 +412,19 @@ class _SourcePageState extends State<SourcePage> {
               ),
             ),
           ),
-          if (widget.platform.isPhone)
-            _Captioned(
-              caption: quiet ? 'Silent here' : 'Also here',
-              child: RoundButton(
-                key: const Key('quiet'),
-                icon: quiet ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                label: quiet
-                    ? 'Play on this phone too'
-                    : 'Silence this phone while sending',
-                active: quiet,
-                size: 56,
-                onTap: _toggleQuiet,
-              ),
-            )
-          else
-            const SizedBox(width: 72),
+          _Captioned(
+            caption: quiet ? 'Silent here' : 'Also here',
+            child: RoundButton(
+              key: const Key('quiet'),
+              icon: quiet ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+              label: quiet
+                  ? 'Play on this $here too'
+                  : 'Silence this $here while sending',
+              active: quiet,
+              size: 56,
+              onTap: _toggleQuiet,
+            ),
+          ),
         ],
       ),
       children: [
@@ -456,10 +454,17 @@ class _SourcePageState extends State<SourcePage> {
         _Signal(sendQuality(s), key: const Key('signal')),
         const SizedBox(height: 26),
         Waveform(level: silent ? 0 : s.level, height: 56),
-        if (quiet && widget.platform.isPhone) ...[
+        if (s.quietRefused) ...[
           const SizedBox(height: 20),
-          Text('This phone is silent. Its volume comes back when you stop.',
-              style: Look.small),
+          Text(
+              'Muting this PC would silence the other device too. '
+              'Try a plug in its headphone jack.',
+              key: const Key('quiet-refused'),
+              style: Look.small.copyWith(color: Look.warn)),
+        ] else if (quiet && (widget.platform.isPhone || s.silentHere)) ...[
+          const SizedBox(height: 20),
+          Text('This $here is silent. Its sound comes back when you stop.',
+              key: const Key('silent-here'), style: Look.small),
         ],
         if (s.dropCount > 0) ...[
           const SizedBox(height: 20),
@@ -474,7 +479,9 @@ class _SourcePageState extends State<SourcePage> {
   }
 
   void _toggleQuiet() {
-    final on = !widget.settings.quiet;
+    // After a refusal the setting is still on, and a tap is another try.
+    final again = source.state?.quietRefused ?? false;
+    final on = again || !widget.settings.quiet;
     setState(() => widget.settings.quiet = on);
     widget.settings.save();
     unawaited(widget.platform.setQuiet(on));

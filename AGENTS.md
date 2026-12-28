@@ -34,7 +34,7 @@ needs hardware. `README.md` has the architecture and build recipes.
 4. **The flutter_rust_bridge pair must stay in sync.**
    `rust/bmp-bridge/src/frb_generated.rs` and
    `packages/bmp_bridge/lib/src/rust/frb_generated.dart` carry the same content
-   hash (`-676164415`). If they disagree the bridge refuses to load: that is the
+   hash (`-1411350690`). If they disagree the bridge refuses to load: that is the
    point of the check. Codegen is only needed after editing
    `rust/bmp-bridge/src/api.rs`.
 5. **Do not "modernise" the Material import.** Flutter 3.50 deprecates
@@ -95,13 +95,13 @@ verified against and the oldest that satisfies `sdk: ^3.14.2`.
 ## 4. The gates and the numbers they are expected to produce
 
 ```sh
-cargo test --workspace                 # 223 passed / 0 failed
-                                       # bmp-common 26+33, bmp-audio-engine 72+25,
+cargo test --workspace                 # 230 passed / 0 failed
+                                       # bmp-common 26+33, bmp-audio-engine 79+25,
                                        # bmp-networking 36+19+10, bmp-bridge 1, bmp-cli 1
 cargo build --release -p bmp-cli       # warning-free
 (cd packages/bmp_bridge && flutter test)   # 50
-(cd packages/bmp_ui     && flutter test)   # 60
-(cd apps/desktop        && flutter test)   # 4
+(cd packages/bmp_ui     && flutter test)   # 63
+(cd apps/desktop        && flutter test)   # 5
 (cd apps/mobile         && flutter test)   # 6
 flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge packages/bmp_ui   # No issues found
 ```
@@ -205,6 +205,9 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
    and its Allow must let the device in (after unlocking, on Android 12 and later).
    With the PC hub minimised, a new phone must raise a Windows notification and flash
    the taskbar button; clicking it must bring the request forward.
+   Then tap **Also here** on the PC: its speakers must go silent while the phone keeps
+   playing, and come back after Stop and after closing the window. If the PC says it
+   stays on instead, note the sound card: its driver mutes the capture too.
    On Android 16, sending must show a "Sharing" chip in the status bar.
 8. If nothing is audible, run `bmp-cli.exe hub --record %TEMP%\hub.wav --seconds 20`
    and keep the file.

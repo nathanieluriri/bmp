@@ -59,6 +59,7 @@ rust/
     source.rs                  one sender's playout: adaptive target, drift, hold, fades
     jitter.rs                  reorder window, holes, resync, drop policy
     loopback.rs                what this PC is playing, for a PC that sends
+    quiet.rs                   silence this PC meanwhile, if its driver allows it
     resample.rs                linear + band-limited ratio conversion to 48 kHz
     sink.rs                    CPAL/WASAPI, null/offline, and HostSink for Android
     devices.rs                 enumerate outputs, human-readable names
@@ -132,7 +133,7 @@ hand-rolled mDNS, `clap` 4.
 
 ```sh
 cargo build --workspace
-cargo test  --workspace          # 223 unit + integration tests
+cargo test  --workspace          # 230 unit + integration tests
 cargo build --release -p bmp-cli
 ```
 
@@ -149,7 +150,7 @@ flutter_rust_bridge_codegen generate
 The generated Dart and Rust are committed, so a normal build never needs the
 codegen binary. `rust/bmp-bridge/src/frb_generated.rs` and
 `packages/bmp_bridge/lib/src/rust/frb_generated.dart` carry the same content hash
-(-676164415); if they ever disagree, the bridge refuses to load, which is the
+(-1411350690); if they ever disagree, the bridge refuses to load, which is the
 point of the check.
 
 ### Windows desktop app
@@ -300,6 +301,8 @@ skips consent for load testing only.
 
 - Both devices must run protocol 2. An older app is recognised and told to update.
 - The PC sender captures everything the PC plays; it cannot pick one application.
+- A sending PC can silence its own speakers, except where the sound driver would mute
+  the capture as well. BMP hears that, turns the speakers back on and says so.
 - Android apps can opt out of being captured (some streaming services do). They send
   silence, and BMP cannot change that.
 - A phone plays through whatever output Android has selected; BMP offers no picker there.

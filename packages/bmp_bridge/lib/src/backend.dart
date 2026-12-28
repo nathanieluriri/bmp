@@ -92,6 +92,9 @@ abstract class BmpBackend {
 
   void pauseSource(bool on);
 
+  /// Silence this computer's own output while it sends.
+  void quietSource(bool on);
+
   Future<SourceStateDto> stopSource();
 
   // -- discovery / info --
@@ -163,6 +166,9 @@ class FrbBmpBackend implements BmpBackend {
 
   @override
   void pauseSource(bool on) => frb.pauseSource(on_: on);
+
+  @override
+  void quietSource(bool on) => frb.quietSource(on_: on);
 
   @override
   Future<SourceStateDto> stopSource() => frb.stopSource();

@@ -92,18 +92,17 @@ class _SettingsPageState extends State<SettingsPage> {
                     _preset(ms, name, detail)],
                 ),
               ),
-              if (phone) ...[
-                _title('While sending'),
-                Panel(
-                  child: SwitchRow(
-                    key: const Key('quiet-setting'),
-                    title: 'Silence this phone',
-                    subtitle: 'The other device still plays everything.',
-                    value: settings.quiet,
-                    onChanged: _setQuiet,
-                  ),
+              _title('While sending'),
+              Panel(
+                child: SwitchRow(
+                  key: const Key('quiet-setting'),
+                  title: phone ? 'Silence this phone' : 'Silence this PC',
+                  subtitle: 'The other device still plays everything.',
+                  value: settings.quiet,
+                  onChanged: _setQuiet,
                 ),
-              ] else ...[
+              ),
+              if (!phone) ...[
                 _title('Play through'),
                 Panel(
                   padding: const EdgeInsets.fromLTRB(18, 6, 8, 6),

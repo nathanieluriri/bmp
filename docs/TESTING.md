@@ -15,19 +15,19 @@ Two audiences:
 ### 1. Rust
 
 ```sh
-cargo test --workspace                 # 223 tests
+cargo test --workspace                 # 230 tests
 cargo build --release -p bmp-cli       # must be warning-free
 ```
 
 Result on the current tree:
 
 ```
-bmp-audio-engine     72 passed (unit) + 25 passed (integration)
+bmp-audio-engine     79 passed (unit) + 25 passed (integration)
 bmp-common           26 passed (unit) + 33 passed (integration)
 bmp-networking       36 passed (unit) + 19 (stream) + 10 (uplink)
 bmp-bridge            1 passed (hub and source through the app-facing API)
 bmp-cli               1 passed (hub_stops)
-                     223 passed; 0 failed
+                     230 passed; 0 failed
 ```
 
 `bmp-networking/tests/uplink.rs` is where the rebuilt link is proven: through a relay
@@ -100,18 +100,18 @@ export PATH="$PATH:/opt/flutter/bin"                       # wherever Flutter li
 # `flutter test` needs the project's own directory as cwd (it refuses to run from a
 # workspace root: "No pubspec.yaml file found"). `flutter analyze` does take paths.
 (cd packages/bmp_bridge && flutter test)   #   50 passed
-(cd packages/bmp_ui     && flutter test)   #   60 passed
-(cd apps/desktop        && flutter test)   #    4 passed
+(cd packages/bmp_ui     && flutter test)   #   63 passed
+(cd apps/desktop        && flutter test)   #    5 passed
 (cd apps/mobile         && flutter test)   #    6 passed
 flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge packages/bmp_ui   # No issues found!
 ```
 
-120 Dart tests, all runnable with **no native library present**: they inject the fake
+124 Dart tests, all runnable with **no native library present**: they inject the fake
 bridge from `packages/bmp_bridge/lib/testing.dart`.
 
 - `packages/bmp_bridge` (50): controllers, formatting, status words, and which network
   address is shown to people.
-- `packages/bmp_ui` (60): the home, sending, playing and settings screens and the shell
+- `packages/bmp_ui` (63): the home, sending, playing and settings screens and the shell
   around them, including that a device is never both sides at once, that the capture
   ends whenever the sending ends, that the last device is one tap away, that the intro
   plays once and a tap cuts it short, and that reduced motion plays no effects.
@@ -310,6 +310,7 @@ Added by the rebuild in §D. None of these has run on hardware:
 | Pause is silent at once, from either end | **NOT TESTED** (audibility) | The hub's playout reaching silence is unit-tested; the ear and the media keys are not. |
 | The phone as a hub, screen off, app swiped away | **NOT TESTED** | Runbook step 7. |
 | The PC as a source (WASAPI loopback) | **NOT TESTED** | Cross-compiled only. Runbook step 7. |
+| Silencing the PC while it sends | **NOT TESTED** | The decision whether the mute reaches the capture is unit-tested (`quiet.rs`); no real driver has been tried. Runbook step 7. |
 | Fewer dropouts on real Wi-Fi | **NOT TESTED** | Compare `repaired`, `lost` and `dropouts` under "Under the hood" after 30 minutes. |
 
 ### Things to look for that the container cannot show you

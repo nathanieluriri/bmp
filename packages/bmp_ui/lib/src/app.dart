@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
@@ -141,6 +142,15 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
     _hub.dispose();
     _source.dispose();
     super.dispose();
+  }
+
+  /// A PC muted for sending must not stay mute after BMP is closed.
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    if (_source.started) {
+      await _source.disconnect().timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+    return AppExitResponse.exit;
   }
 
   @override

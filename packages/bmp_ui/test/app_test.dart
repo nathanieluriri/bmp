@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:bmp_bridge/testing.dart';
 import 'package:bmp_ui/bmp_ui.dart';
@@ -121,7 +122,17 @@ void main() {
 
     expect(backend.lastSource!.loopback, isTrue);
     expect(backend.lastSource!.platform, 'windows');
-    expect(find.byKey(const Key('quiet')), findsNothing);
+    await close(tester);
+  });
+
+  testWidgets('closing the window ends the sending, so the PC is not left mute',
+      (tester) async {
+    final backend = FakeBmpBackend(source: fakeSourceState(silentHere: true));
+    await mountApp(tester, backend, BmpPlatform());
+    final exit = tester.binding.handleRequestAppExit();
+    await settle(tester);
+    expect(await exit, AppExitResponse.exit);
+    expect(backend.calls, contains('stopSource'));
     await close(tester);
   });
 
