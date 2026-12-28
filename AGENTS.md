@@ -34,7 +34,7 @@ needs hardware. `README.md` has the architecture and build recipes.
 4. **The flutter_rust_bridge pair must stay in sync.**
    `rust/bmp-bridge/src/frb_generated.rs` and
    `packages/bmp_bridge/lib/src/rust/frb_generated.dart` carry the same content
-   hash (`-676164415`). If they disagree the bridge refuses to load: that is the
+   hash (`-1411350690`). If they disagree the bridge refuses to load: that is the
    point of the check. Codegen is only needed after editing
    `rust/bmp-bridge/src/api.rs`.
 5. **Do not "modernise" the Material import.** Flutter 3.50 deprecates
@@ -95,13 +95,13 @@ verified against and the oldest that satisfies `sdk: ^3.14.2`.
 ## 4. The gates and the numbers they are expected to produce
 
 ```sh
-cargo test --workspace                 # 223 passed / 0 failed
-                                       # bmp-common 26+33, bmp-audio-engine 72+25,
+cargo test --workspace                 # 230 passed / 0 failed
+                                       # bmp-common 26+33, bmp-audio-engine 79+25,
                                        # bmp-networking 36+19+10, bmp-bridge 1, bmp-cli 1
 cargo build --release -p bmp-cli       # warning-free
 (cd packages/bmp_bridge && flutter test)   # 50
-(cd packages/bmp_ui     && flutter test)   # 60
-(cd apps/desktop        && flutter test)   # 4
+(cd packages/bmp_ui     && flutter test)   # 64
+(cd apps/desktop        && flutter test)   # 5
 (cd apps/mobile         && flutter test)   # 6
 flutter analyze --no-pub apps/desktop apps/mobile packages/bmp_bridge packages/bmp_ui   # No issues found
 ```
@@ -161,7 +161,8 @@ rust/bmp-networking/        UDP transport, hub, sender, uplink (reconnecting sen
 rust/bmp-cli/               main.rs: hub | source | tone | wav | devices | selftest
 rust/bmp-bridge/            flutter_rust_bridge surface (api.rs + frb_generated.rs), native.rs = JNI
 packages/bmp_bridge/        Dart package: generated bindings + hub/source controllers
-packages/bmp_ui/            the whole UI: home, sending, playing, settings, controls, 3D art, glass, effects (Sakuga VFX port, MIT)
+packages/bmp_ui/            the whole UI: home, sending, playing, settings, controls, art, effects (Sakuga VFX timing, MIT)
+tool/art/                   Blender models of every icon and effect piece; the renders are committed
 apps/desktop/               Windows shell around bmp_ui
 apps/mobile/                Android shell around bmp_ui + Kotlin CaptureService and HubService
 docs/TESTING.md             §A proven in the sandbox, §B the 8 AC, §C findings
@@ -184,7 +185,7 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
    (`adb install -r app-release.apk`). Phone and PC on the same Wi-Fi.
 3. On the PC run `bmp-cli.exe hub` (or the desktop app). First run: allow UDP
    48090 and 5353 through Windows Firewall.
-4. On the phone choose **On another device**, tap the PC in **Choose a device** and
+4. On the phone tap **Play**, tap the PC in the list and
    accept Android's capture dialog. Compare the 6-digit code on both screens and press **Allow** on the PC (in
    the hub console type `a 1`; `l` list, `d 1` deny, `q` quit).
 5. Play music. The meters on both screens must move and the hub's counters climb.
@@ -197,7 +198,7 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
 6. Play a YouTube video on the PC at the same time — both must be audible and
    neither may stutter. Then turn the phone's Wi-Fi off for 10 s and back on: the
    hub drops the source and re-accepts it **without** a new consent prompt.
-7. Swap roles: **On this phone** on the phone, **On another device** on the PC. Play something on the PC,
+7. Swap roles: **Listen** on the phone, **Play** on the PC. Play something on the PC,
    lock the phone, swipe the app away: it must keep playing until Stop in the
    notification. Unplug the phone's headphones: it must pause.
    While it plays, the lock screen player must name the PC. With the app in the
@@ -205,6 +206,9 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
    and its Allow must let the device in (after unlocking, on Android 12 and later).
    With the PC hub minimised, a new phone must raise a Windows notification and flash
    the taskbar button; clicking it must bring the request forward.
+   Then tap **Mute here** on the PC: its speakers must go silent while the phone keeps
+   playing, and come back after Stop and after closing the window. If the PC says it
+   stays on instead, note the sound card: its driver mutes the capture too.
    On Android 16, sending must show a "Sharing" chip in the status bar.
 8. If nothing is audible, run `bmp-cli.exe hub --record %TEMP%\hub.wav --seconds 20`
    and keep the file.

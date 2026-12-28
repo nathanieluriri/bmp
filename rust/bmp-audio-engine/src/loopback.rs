@@ -2,48 +2,80 @@
 //!
 //! WASAPI hands out the mix of an output endpoint when an *input* stream is opened
 //! on it. It is shared mode like everything else here, so nothing the user hears
-//! changes. No data arrives while nothing plays.
+//! changes, unless they ask for silence here ([`crate::quiet`]). No data arrives while nothing plays.
 
 use bmp_common::BmpResult;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 /// Receives interleaved 48 kHz stereo. Runs on the OS capture thread.
 pub type OnPcm = Box<dyn FnMut(&[f32]) + Send>;
 
+/// Whether this computer can be heard while it is captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Local {
+    Audible,
+    Silent,
+    /// Silence was asked for, but on this output it would silence the capture too.
+    Refused,
+}
+
+/// What the capture thread shares with the outside.
+#[derive(Default)]
+struct Shared {
+    stop: AtomicBool,
+    /// Zero when silence is not wanted. Every request is a new number, so asking
+    /// again after a refusal is noticed.
+    quiet_request: AtomicU32,
+    local: AtomicU8,
+    error: Mutex<Option<String>>,
+}
+
 /// A running capture. Dropping it stops the capture.
 pub struct Loopback {
-    stop: Arc<AtomicBool>,
-    error: Arc<Mutex<Option<String>>>,
+    shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Loopback {
     /// `idle` runs every 20 ms on the control thread, whether or not audio flows.
     pub fn start(on_pcm: OnPcm, idle: impl FnMut() + Send + 'static) -> BmpResult<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let error = Arc::new(Mutex::new(None));
-        let (s, e) = (stop.clone(), error.clone());
+        let shared = Arc::new(Shared::default());
+        let s = shared.clone();
         let thread = std::thread::Builder::new()
             .name("bmp-loopback".into())
-            .spawn(move || run(on_pcm, idle, &s, &e))?;
+            .spawn(move || run(on_pcm, idle, &s))?;
         Ok(Self {
-            stop,
-            error,
+            shared,
             thread: Some(thread),
         })
     }
 
     /// Why nothing is being captured, if that is the case.
     pub fn error(&self) -> Option<String> {
-        self.error.lock().ok().and_then(|e| e.clone())
+        self.shared.error.lock().ok().and_then(|e| e.clone())
+    }
+
+    /// Silence this computer's own output until told otherwise or stopped.
+    pub fn set_quiet(&self, on: bool) {
+        static REQUESTS: AtomicU32 = AtomicU32::new(1);
+        let request = if on { REQUESTS.fetch_add(1, Ordering::Relaxed) } else { 0 };
+        self.shared.quiet_request.store(request, Ordering::Relaxed);
+    }
+
+    pub fn local(&self) -> Local {
+        match self.shared.local.load(Ordering::Relaxed) {
+            1 => Local::Silent,
+            2 => Local::Refused,
+            _ => Local::Audible,
+        }
     }
 }
 
 impl Drop for Loopback {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.shared.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -53,29 +85,57 @@ impl Drop for Loopback {
 const POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 #[cfg(not(feature = "device"))]
-fn run(_: OnPcm, _: impl FnMut(), _: &AtomicBool, error: &Mutex<Option<String>>) {
-    let _ = POLL;
-    if let Ok(mut e) = error.lock() {
+fn run(_: OnPcm, _: impl FnMut(), shared: &Shared) {
+    let _ = (POLL, &shared.quiet_request, &shared.local, &shared.stop);
+    if let Ok(mut e) = shared.error.lock() {
         *e = Some("this build cannot capture audio".into());
     }
 }
 
 #[cfg(feature = "device")]
-fn run(on_pcm: OnPcm, mut idle: impl FnMut(), stop: &AtomicBool, error: &Mutex<Option<String>>) {
+fn run(mut on_pcm: OnPcm, mut idle: impl FnMut(), shared: &Shared) {
+    use crate::quiet::{Endpoint, Heard, Quiet};
     use cpal::traits::StreamTrait;
+    let heard = Arc::new(AtomicU8::new(0));
+    let ear = heard.clone();
+    let on_pcm: OnPcm = Box::new(move |pcm| {
+        let sound = pcm.iter().any(|s| s.abs() > 1e-4);
+        ear.fetch_max(1 + sound as u8, Ordering::Relaxed);
+        on_pcm(pcm);
+    });
     let on_pcm = Arc::new(Mutex::new(on_pcm));
     let watch = crate::devices::DefaultWatch::spawn();
-    while !stop.load(Ordering::Relaxed) {
+    while !shared.stop.load(Ordering::Relaxed) {
         let broken = Arc::new(AtomicBool::new(false));
         let opened = open(on_pcm.clone(), broken.clone());
-        if let Ok(mut e) = error.lock() {
+        if let Ok(mut e) = shared.error.lock() {
             *e = opened.as_ref().err().cloned();
         }
         let name = opened.as_ref().map(|o| o.1.clone()).unwrap_or_default();
         let retry = std::time::Instant::now();
-        while !stop.load(Ordering::Relaxed) {
+        let mut quiet: Option<Quiet<Endpoint>> = None;
+        let mut answered = 0;
+        while !shared.stop.load(Ordering::Relaxed) {
             std::thread::sleep(POLL);
             idle();
+            let now = std::time::Instant::now();
+            let request = shared.quiet_request.load(Ordering::Relaxed);
+            if request != answered && opened.is_ok() {
+                answered = request;
+                // The old one gives its mute back before a new one looks at it.
+                drop(quiet.take());
+                quiet = (request != 0).then(|| Quiet::new(Endpoint::default_output(), now));
+            }
+            let heard = match heard.swap(0, Ordering::Relaxed) {
+                0 => Heard::Nothing,
+                1 => Heard::Silence,
+                _ => Heard::Sound,
+            };
+            let local = quiet.as_mut().map_or(0, |q| {
+                q.tick(now, heard);
+                if q.refused() { 2 } else { q.silent() as u8 }
+            });
+            shared.local.store(local, Ordering::Relaxed);
             let moved = watch.current().is_some_and(|n| n != name);
             let give_up = match &opened {
                 Ok(_) => broken.load(Ordering::Relaxed) || moved,

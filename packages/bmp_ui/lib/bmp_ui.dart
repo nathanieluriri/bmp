@@ -2,10 +2,9 @@
 library;
 
 export 'src/app.dart' show BmpApp;
-export 'src/art.dart' show Art, ArtImage;
+export 'src/art.dart' show Art, ArtImage, Coin, SoundPath, SoundPathMode;
 export 'src/controls.dart';
 export 'src/effects.dart' show FxController, FxLayer;
-export 'src/glass.dart' show LiquidGlass, loadGlass;
 export 'src/home_page.dart' show HomePage;
 export 'src/hub_page.dart' show HubPage;
 export 'src/intro.dart' show Intro;

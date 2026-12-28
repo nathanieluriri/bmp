@@ -139,6 +139,9 @@ void main() {
     );
     await settle(tester);
 
+    expect(find.byKey(const Key('stats')), findsNothing);
+    await tester.tap(find.byKey(const Key('details')));
+    await settle(tester);
     expect(find.byKey(const Key('stats')), findsOneWidget);
     expect(find.textContaining('620 packets'), findsOneWidget);
     expect(find.textContaining('113 KB'), findsOneWidget);
@@ -149,6 +152,8 @@ void main() {
   testWidgets('while sending, the numbers are about the sending', (tester) async {
     await mountSettings(tester,
         source: fakeSourceState(packets: 412, bytes: 77456, droppedFrames: 9));
+    await tester.tap(find.byKey(const Key('details')));
+    await settle(tester);
     expect(find.textContaining('412 packets, 76 KB, opus'), findsOneWidget);
     expect(find.text('4 ms'), findsOneWidget);
     expect(find.text('90 ms'), findsOneWidget);

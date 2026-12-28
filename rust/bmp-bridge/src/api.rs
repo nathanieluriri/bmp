@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bmp_audio_engine::{
-    has_audio_backend, AudioEngine, DeviceInfo, EngineConfig, EngineStats, FileSink, Loopback,
+    has_audio_backend, AudioEngine, DeviceInfo, EngineConfig, EngineStats, FileSink, Local, Loopback,
     PcmFormat, SourceSnapshot,
 };
 use bmp_common::{
@@ -309,6 +309,10 @@ pub struct SourceStateDto {
     pub idle: bool,
     /// Buffer the hub asked for.
     pub buffer_ms: u32,
+    /// This computer's own output is muted while it sends.
+    pub silent_here: bool,
+    /// Muting it was asked for, but it would silence the other device as well.
+    pub quiet_refused: bool,
 }
 
 /// A hub found by mDNS browsing.
@@ -1269,6 +1273,7 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
 fn source_dto(src: &SourceRuntime) -> SourceStateDto {
     let s: UplinkState = src.uplink.state();
     let capture = src.loopback.as_ref().and_then(|l| l.error());
+    let local = src.loopback.as_ref().map(|l| l.local());
     SourceStateDto {
         running: !src.uplink.stopped(),
         state: s.state.as_str().to_string(),
@@ -1289,6 +1294,8 @@ fn source_dto(src: &SourceRuntime) -> SourceStateDto {
         paused: s.paused,
         idle: s.idle,
         buffer_ms: s.buffer_ms,
+        silent_here: local == Some(Local::Silent),
+        quiet_refused: local == Some(Local::Refused),
     }
 }
 
@@ -1314,6 +1321,17 @@ fn idle_source() -> SourceStateDto {
 pub fn pause_source(on: bool) {
     if let Some(u) = native::uplink() {
         u.set_paused(on);
+    }
+}
+
+/// Silence this computer's own output while it sends. Its sound comes back when the
+/// sending stops. Phones do this themselves.
+#[frb(sync)]
+pub fn quiet_source(on: bool) {
+    if let Ok(g) = source_slot().lock() {
+        if let Some(l) = g.as_ref().and_then(|s| s.loopback.as_ref()) {
+            l.set_quiet(on);
+        }
     }
 }
 

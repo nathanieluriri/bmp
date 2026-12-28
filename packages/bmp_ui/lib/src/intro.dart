@@ -3,9 +3,11 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import 'effects.dart';
 import 'motion.dart';
 import 'theme.dart';
 
@@ -33,6 +35,7 @@ class _IntroState extends State<Intro> with SingleTickerProviderStateMixin {
       AnimationController(vsync: this, duration: const Duration(milliseconds: 2050));
   bool _started = false;
   bool _done = false;
+  bool _burst = false;
 
   @override
   void didChangeDependencies() {
@@ -45,6 +48,25 @@ class _IntroState extends State<Intro> with SingleTickerProviderStateMixin {
       return;
     }
     unawaited(_play());
+  }
+
+  void _onTime() {
+    if (!_burst && _time.value >= _leave) {
+      _burst = true;
+      final box = context.box;
+      FxLayer.of(context)
+        ..focus(Rect.fromCircle(center: box.center, radius: 90))
+        ..burst(box.center, radius: 130)
+        ..ring(box.center, radius: 190, life: 0.6)
+        ..shards(box.center, count: 18, speed: 700, size: 24, arc: math.pi * 2)
+        ..notes(box.center, count: 6, spread: 170, rise: 260);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _time.addListener(_onTime);
   }
 
   Future<void> _play() async {
@@ -110,24 +132,13 @@ class _IntroState extends State<Intro> with SingleTickerProviderStateMixin {
 
   Widget _frame(double t, Widget rings) {
     final out = easeIn(_span(t, _leave, 1));
-    final glow = easeOut(_span(t, 0.05, 0.6)) * (1 - out);
     return Stack(
       alignment: Alignment.center,
       children: [
         Positioned.fill(
           child: Opacity(
             opacity: 1 - _span(t, _leave + 0.04, 0.97),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  radius: 0.9,
-                  colors: [
-                    Color.lerp(Look.page, Look.teal, 0.42 * glow)!,
-                    Look.page,
-                  ],
-                ),
-              ),
-            ),
+            child: const ColoredBox(color: Look.page),
           ),
         ),
         Transform.scale(

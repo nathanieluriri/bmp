@@ -1,19 +1,28 @@
 /// The PC's half of [BmpPlatform]: the window title and a Windows notification
-/// when a device asks to play, both drawn by the runner in C++.
+/// when a device asks to play, both drawn by the runner in C++, and the PC's own
+/// speakers, which Rust mutes.
 library;
 
+import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:bmp_ui/bmp_ui.dart';
 import 'package:flutter/services.dart';
 
 const String windowChannelName = 'bmp.local.bmp/window';
 
 class WindowsPlatform extends BmpPlatform {
-  WindowsPlatform({this._channel = const MethodChannel(windowChannelName)});
+  WindowsPlatform(
+    this._backend, {
+    this._channel = const MethodChannel(windowChannelName),
+  });
 
+  final BmpBackend _backend;
   final MethodChannel _channel;
   String _asked = '';
   String _hubTitle = '';
   String _sendTitle = '';
+
+  @override
+  Future<void> setQuiet(bool on) async => _backend.quietSource(on);
 
   @override
   Future<void> sendingTo(String name) {

@@ -6,12 +6,14 @@
 library;
 
 import 'dart:async';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
 
+import 'art.dart';
+import 'controls.dart';
 import 'effects.dart';
-import 'glass.dart';
 import 'home_page.dart';
 import 'hub_page.dart';
 import 'intro.dart';
@@ -91,6 +93,12 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   String _file(String name) => app.directory.isEmpty ? '' : '${app.directory}/$name';
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    Art.warmUp(context);
+  }
+
+  @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
@@ -130,7 +138,6 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
             : _Place.home;
     _resumed = _place != _Place.home;
     _ready = true;
-    unawaited(loadGlass());
     unawaited(_findAddress());
   }
 
@@ -141,6 +148,15 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
     _hub.dispose();
     _source.dispose();
     super.dispose();
+  }
+
+  /// A PC muted for sending must not stay mute after BMP is closed.
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    if (_source.started) {
+      await _source.disconnect().timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+    return AppExitResponse.exit;
   }
 
   @override
@@ -243,7 +259,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
   }
 
   void _openSettings() => Navigator.of(context).push(PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 240),
+        transitionDuration: const Duration(milliseconds: 320),
         reverseTransitionDuration: const Duration(milliseconds: 200),
         pageBuilder: (_, _, _) => SettingsPage(
           hub: _hub,
@@ -251,7 +267,12 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
           platform: app.platform,
           settings: _settings,
         ),
-        transitionsBuilder: (_, a, _, child) => FadeTransition(opacity: a, child: child),
+        transitionsBuilder: (_, a, _, child) => SlideTransition(
+          position: Tween(begin: const Offset(0, 1), end: Offset.zero).animate(
+              CurvedAnimation(
+                  parent: a, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic)),
+          child: child,
+        ),
       )).then((_) {
         if (mounted) setState(() {});
       });
@@ -305,10 +326,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
         },
         child: child!,
       ),
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 240),
-        child: _page(),
-      ),
+      child: ColoredBox(color: Look.page, child: Swap(child: _page())),
     );
     return app.intro && !_resumed
         ? Intro(ready: _splash, child: page)

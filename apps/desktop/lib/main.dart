@@ -20,9 +20,10 @@ Future<void> main() async {
     startupError = '$e';
   }
   final documents = await getApplicationDocumentsDirectory();
+  const backend = FrbBmpBackend();
   runApp(BmpApp(
-    backend: const FrbBmpBackend(),
-    platform: WindowsPlatform(),
+    backend: backend,
+    platform: WindowsPlatform(backend),
     deviceName: Platform.localHostname,
     directory: documents.path,
     findAddress: primaryLanIPv4,

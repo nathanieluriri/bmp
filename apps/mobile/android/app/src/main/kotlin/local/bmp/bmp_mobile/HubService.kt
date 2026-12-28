@@ -217,7 +217,7 @@ class HubService : Service() {
     }
 
     private fun title() = when {
-        who.isEmpty() -> if (held) "Paused" else "Ready to play"
+        who.isEmpty() -> if (held) "Paused" else "Ready to listen"
         held -> "$who is paused"
         else -> who
     }

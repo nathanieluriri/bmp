@@ -202,6 +202,8 @@ SourceStateDto fakeSourceState({
   double level = 0.4,
   double rttMs = 4.2,
   int reconnects = 0,
+  bool silentHere = false,
+  bool quietRefused = false,
 }) =>
     SourceStateDto(
       running: running,
@@ -223,6 +225,8 @@ SourceStateDto fakeSourceState({
       rttMs: rttMs,
       reconnects: reconnects,
       bufferMs: 80,
+      silentHere: silentHere,
+      quietRefused: quietRefused,
     );
 
 /// Records commands and replays scripted snapshots.
@@ -361,6 +365,9 @@ class FakeBmpBackend implements BmpBackend {
         state: sourceStateValue.state,
         paused: on);
   }
+
+  @override
+  void quietSource(bool on) => calls.add('quietSource:$on');
 
   @override
   Future<SourceStateDto> stopSource() async {

@@ -5,14 +5,13 @@ the Bluetooth headphones already paired to a Windows PC, without touching the PC
 audio. It works the other way around too: **either app can send, and either can be the
 server**, phone to phone and PC to PC included.
 
-The first screen asks **Where should the sound play?**
+The first screen asks **Play or listen?** Tap Play on one device and Listen on the other.
 
-- **On this phone** / **On this PC** makes the device a hub. It plays whatever paired
-  devices send, several at once if you like, each with its own volume, mute, pause and
-  track buttons.
-- **On another device** finds hubs on the network, pairs with a six digit code, and
-  sends what the device is playing. Nothing else leaves your network, and no account
-  is involved.
+- **Play** finds the devices that are listening, pairs with a six digit code, and sends
+  what this device is playing. Nothing else leaves your network, and no account is
+  involved.
+- **Listen** makes the device a hub. It plays whatever paired devices send, several at
+  once if you like, each with its own volume, mute, pause and track buttons.
 
 The last device you played on stays one tap away at the bottom of that screen. Buffer,
 output and connection details live on their own Settings page.
@@ -59,6 +58,7 @@ rust/
     source.rs                  one sender's playout: adaptive target, drift, hold, fades
     jitter.rs                  reorder window, holes, resync, drop policy
     loopback.rs                what this PC is playing, for a PC that sends
+    quiet.rs                   silence this PC meanwhile, if its driver allows it
     resample.rs                linear + band-limited ratio conversion to 48 kHz
     sink.rs                    CPAL/WASAPI, null/offline, and HostSink for Android
     devices.rs                 enumerate outputs, human-readable names
@@ -87,13 +87,13 @@ packages/bmp_bridge/           Dart package wrapping the generated bindings
 packages/bmp_ui/               the whole UI, shared by both apps
   lib/src/app.dart             shell: intro, home, play here / send; one device is never both
   lib/src/intro.dart           animated splash that picks up from Android 12's own
-  lib/src/home_page.dart       "Where should the sound play?" and the last device
+  lib/src/home_page.dart       "Play or listen?" and the last device
   lib/src/hub_page.dart        ready, pairing request, per-device controls
   lib/src/source_page.dart     choose a device, compare the numbers, sending
   lib/src/settings_page.dart   delay, output, trusted devices, connection details
-  lib/src/theme.dart           colours (dark page, one wash of colour per device) and Figtree
-  lib/src/glass.dart           floating glass; shaders/liquid_glass.frag refracts, else a blur
-  lib/src/art.dart             the 3D renders in assets/art/ and how they float and tilt
+  lib/src/theme.dart           flat colours (teal plays, yellow listens) and Figtree
+  lib/src/art.dart             the 3D icons, coins and devices, and sound going from one device to another
+  lib/src/art_atlas.g.dart     where each effect piece is in fx.webp, written by tool/art/pack.py
   lib/src/{controls,effects,motion}.dart   controls, Sakuga VFX effects, springs
 apps/desktop/                  Windows shell
   windows/CMakeLists.txt       builds cargo + copies bmp_bridge.dll next to the exe
@@ -132,7 +132,7 @@ hand-rolled mDNS, `clap` 4.
 
 ```sh
 cargo build --workspace
-cargo test  --workspace          # 223 unit + integration tests
+cargo test  --workspace          # 230 unit + integration tests
 cargo build --release -p bmp-cli
 ```
 
@@ -149,7 +149,7 @@ flutter_rust_bridge_codegen generate
 The generated Dart and Rust are committed, so a normal build never needs the
 codegen binary. `rust/bmp-bridge/src/frb_generated.rs` and
 `packages/bmp_bridge/lib/src/rust/frb_generated.dart` carry the same content hash
-(-676164415); if they ever disagree, the bridge refuses to load, which is the
+(-1411350690); if they ever disagree, the bridge refuses to load, which is the
 point of the check.
 
 ### Windows desktop app
@@ -300,6 +300,8 @@ skips consent for load testing only.
 
 - Both devices must run protocol 2. An older app is recognised and told to update.
 - The PC sender captures everything the PC plays; it cannot pick one application.
+- A sending PC can silence its own speakers, except where the sound driver would mute
+  the capture as well. BMP hears that, turns the speakers back on and says so.
 - Android apps can opt out of being captured (some streaming services do). They send
   silence, and BMP cannot change that.
 - A phone plays through whatever output Android has selected; BMP offers no picker there.
@@ -311,6 +313,7 @@ skips consent for load testing only.
 
 ## Credits
 
-The look and the effects are ported from [Sakuga VFX](https://sakuga-vfx.vercel.app/gallery/)
+The 3D art is rendered with Blender from the models in [`tool/art`](tool/art/README.md),
+using outlines from Material Icons (Apache 2.0) and Bangers (OFL). The effects grew out of [Sakuga VFX](https://sakuga-vfx.vercel.app/gallery/)
 by Justin Finkelman (MIT, notice in `packages/bmp_ui/THIRD_PARTY.txt`, also shown in the
 app's licences). Ideas, but no code, came from Jellyfin, jellyfin-android and Fishbowl.

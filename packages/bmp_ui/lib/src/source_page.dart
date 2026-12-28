@@ -1,11 +1,10 @@
 // The in-SDK Material library is deliberate, see AGENTS.md.
 // ignore_for_file: deprecated_member_use
 
-/// The sending side: pick a hub, compare the code, and see that audio is moving.
+/// Play: this device's sound comes out of another. Pick a hub, compare the code, and see that audio is moving.
 library;
 
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
@@ -121,7 +120,8 @@ class _SourcePageState extends State<SourcePage> {
       }
       if (mounted) {
         final size = MediaQuery.sizeOf(context);
-        FxLayer.of(context).snap(Offset(size.width / 2, size.height * 0.34));
+        FxLayer.of(context).linked(Rect.fromCenter(
+            center: Offset(size.width / 2, size.height * 0.34), width: 320, height: 130));
       }
     }
     _wasLive = live;
@@ -185,11 +185,13 @@ class _SourcePageState extends State<SourcePage> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: Listenable.merge([source, widget.platform]),
-        builder: (context, _) => source.live
-            ? _live()
-            : source.started
-                ? _connecting()
-                : _idle(),
+        builder: (context, _) => Swap(
+          child: source.live
+              ? KeyedSubtree(key: const ValueKey('live'), child: _live())
+              : source.started
+                  ? KeyedSubtree(key: const ValueKey('connecting'), child: _connecting())
+                  : KeyedSubtree(key: const ValueKey('idle'), child: _idle()),
+        ),
       );
 
   List<Widget> get _notes => [
@@ -203,10 +205,12 @@ class _SourcePageState extends State<SourcePage> {
               onDismiss: () => setState(() => _notice = null)),
       ];
 
-  Widget _settingsButton() => GlassButton(
+  Widget _settingsButton() => RoundButton(
         key: const Key('settings'),
-        icon: Icons.settings_rounded,
+        icon: Art.gear,
         label: 'Settings',
+        color: Look.card,
+        beat: true, turn: 1.6, fx: (fx, box) => fx.open(box),
         onTap: widget.onSettings,
       );
 
@@ -217,75 +221,87 @@ class _SourcePageState extends State<SourcePage> {
       for (final h in widget.settings.hubs)
         if (!_found.any((f) => f.fingerprint == h.fingerprint)) h,
     ];
-    final there = Art.device(!widget.platform.isPhone);
+    final phone = widget.platform.isPhone;
     return Stage(
-      color: Look.teal,
       leading: widget.onBack == null
           ? null
-          : GlassButton(
+          : RoundButton(
               key: const Key('back'),
-              icon: Icons.arrow_back_rounded,
+              icon: Art.back,
               label: 'Back',
+              color: Look.card,
+              fx: (fx, box) => fx.back(box),
               onTap: widget.onBack,
             ),
       actions: [
-        GlassButton(
+        RoundButton(
           key: const Key('browse'),
-          icon: Icons.refresh_rounded,
+          icon: Art.refresh,
           label: 'Look again',
+          color: Look.card,
           busy: _scanning,
+          fx: (fx, box) => fx.looked(box),
           onTap: _scan,
         ),
       ],
       children: [
-        const SizedBox(height: 20),
-        Text('Choose a device', style: Look.display),
+        const SizedBox(height: 12),
+        Text('Where should it play?', style: Look.display),
         const SizedBox(height: 8),
-        Text('Both devices need BMP open and the same Wi-Fi.',
+        Text('Tap the device you want to hear it on.',
             style: Look.body.copyWith(color: Look.dim)),
         const SizedBox(height: 20),
         ..._notes,
         if (ended) Note(source.hint, key: const Key('ended')),
         for (final h in _found)
-          DeviceRow(
-            key: Key('hub-${h.host}:${h.port}'),
-            name: h.name,
-            detail: h.compatible
-                ? 'Ready to play'
-                : 'Runs another BMP version. Update both devices.',
-            art: there,
-            onTap: _starting || !h.compatible
-                ? null
-                : () => _connect('${h.host}:${h.port}', fingerprint: h.fingerprint),
+          Arrive(
+            key: ValueKey('found-${h.fingerprint}'),
+            fx: (fx, box) => fx.landed(box),
+            child: _Pick(
+              key: Key('hub-${h.host}:${h.port}'),
+              name: h.name,
+              detail: h.compatible
+                  ? 'Ready. Tap to play here.'
+                  : 'Has another BMP version. Update both devices.',
+              isPhone: !phone,
+              onTap: _starting || !h.compatible
+                  ? null
+                  : () => _connect('${h.host}:${h.port}', fingerprint: h.fingerprint),
+            ),
           ),
         for (final h in known)
-          DeviceRow(
+          _Pick(
             key: Key('known-${h.address}'),
             name: h.name,
-            detail: 'Used before',
-            art: there,
+            detail: 'Used before. Tap to try.',
+            isPhone: !phone,
             onTap: _starting
                 ? null
                 : () => _connect(h.address, fingerprint: h.fingerprint),
           ),
-        if (_found.isEmpty)
-          Panel(
-            child: Text(
-              _scanning
-                  ? 'Looking for devices on your Wi-Fi.'
-                  : 'Nothing found yet. On the other device, open BMP and choose '
-                      '"On this ${widget.platform.isPhone ? 'PC' : 'phone'}". '
-                      'It shows up here by itself.',
+        if (_found.isEmpty) ...[
+          if (known.isEmpty) ...[
+            const SizedBox(height: 8),
+            SoundPath(fromPhone: phone, mode: SoundPathMode.calling),
+          ],
+          const SizedBox(height: 8),
+          Text('Looking for your other device',
               key: Key(_scanning ? 'looking' : 'nothing-found'),
-              style: Look.body,
-            ),
-          ),
-        const SizedBox(height: 18),
-        if (_typing || (_found.isEmpty && known.isEmpty && !_scanning))
+              textAlign: TextAlign.center,
+              style: Look.title),
+          const SizedBox(height: 16),
+          const Steps([
+            'Take your other device',
+            'Open BMP on it, on the same Wi-Fi',
+            'Tap Listen',
+          ]),
+        ],
+        const SizedBox(height: 14),
+        if (_typing)
           Row(
             children: [
               Expanded(
-                child: TextField(
+                child: Builder(builder: (context) => TextField(
                   key: const Key('address'),
                   controller: _address,
                   autofocus: _typing,
@@ -293,41 +309,46 @@ class _SourcePageState extends State<SourcePage> {
                   autocorrect: false,
                   style: Look.body,
                   decoration: const InputDecoration(
-                      hintText: 'Or type the address it shows'),
+                      hintText: 'The numbers it shows, like 192.168.1.20'),
+                  onTap: () => FxLayer.of(context).open(context.box),
+                  onChanged: (_) => FxLayer.of(context).ticks(
+                      context.box.centerRight - const Offset(16, 0),
+                      radius: 6),
                   onSubmitted: _starting ? null : _connect,
-                ),
+                )),
               ),
               const SizedBox(width: 12),
               RoundButton(
                 key: const Key('connect'),
-                icon: Icons.arrow_forward_rounded,
+                icon: Art.forward,
                 label: 'Connect to this address',
-                primary: true,
+                color: Look.deep,
+                size: 54,
+                fx: (fx, box) => fx.skip(box, forward: true),
                 onTap: _starting ? null : () => _connect(_address.text),
               ),
             ],
           )
         else
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
+          Center(
+            child: Pressable(
               key: const Key('type-address'),
-              onPressed: () => setState(() => _typing = true),
-              style: TextButton.styleFrom(foregroundColor: Look.dim),
-              icon: const Icon(Icons.keyboard_rounded, size: 20),
-              label: Text('Not in the list? Type its address',
-                  style: Look.body.copyWith(color: Look.dim)),
+              onTap: () => setState(() => _typing = true),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Text('Can\'t see your device?',
+                    style: Look.body.copyWith(color: Look.accent)),
+              ),
             ),
           ),
         const SizedBox(height: 18),
-        Text(
-          widget.platform.isPhone
-              ? 'Android asks to share the screen because that is how it shares '
-                  'sound. BMP only takes the sound, and never calls.'
-              : 'Sends everything this PC plays. Your own speakers keep playing as '
-                  'they are.',
-          style: Look.small,
-        ),
+        if (phone)
+          Text(
+            'Android will ask to share your screen. That is only how it shares sound: '
+            'BMP never sees your screen or your calls.',
+            textAlign: TextAlign.center,
+            style: Look.small,
+          ),
       ],
     );
   }
@@ -335,18 +356,24 @@ class _SourcePageState extends State<SourcePage> {
   Widget _connecting() {
     final asking = source.sas.isNotEmpty;
     return Stage(
-      color: Look.teal,
       align: MainAxisAlignment.center,
+      dockSurface: false,
       dock: PillButton(
         key: const Key('disconnect'),
         label: 'Cancel',
+        beat: true,
+        fx: (fx, box) => fx.refused(box),
         onTap: _disconnect,
       ),
       children: [
         ..._notes,
-        const _Pair(),
-        const SizedBox(height: 18),
-        Text(asking ? 'Do the numbers match?' : 'Connecting',
+        SoundPath(
+          fromPhone: widget.platform.isPhone,
+          toPhone: !widget.platform.isPhone,
+          mode: SoundPathMode.meeting,
+        ),
+        const SizedBox(height: 30),
+        Text(asking ? 'Same numbers?' : 'Connecting',
             textAlign: TextAlign.center, style: Look.display),
         const SizedBox(height: 10),
         Text(source.hint,
@@ -355,19 +382,7 @@ class _SourcePageState extends State<SourcePage> {
             style: Look.body.copyWith(color: Look.dim)),
         const SizedBox(height: 28),
         if (asking)
-          SasDigits(source.sas, key: const Key('sas'))
-        else
-          const Center(
-            child: SizedBox(
-              width: 160,
-              child: LinearProgressIndicator(
-                minHeight: 4,
-                color: Look.ink,
-                backgroundColor: Color(0x33FFFFFF),
-                borderRadius: BorderRadius.all(Radius.circular(2)),
-              ),
-            ),
-          ),
+          SasDigits(source.sas, key: const Key('sas')),
       ],
     );
   }
@@ -375,106 +390,118 @@ class _SourcePageState extends State<SourcePage> {
   Widget _live() {
     final s = source.state!;
     final name = s.hubName.isEmpty ? s.hub : s.hubName;
-    final quiet = widget.settings.quiet;
+    final here = widget.platform.isPhone ? 'phone' : 'PC';
+    final quiet = widget.settings.quiet && !s.quietRefused;
     final silent = s.paused || s.idle;
     return Stage(
-      color: Look.of(name),
       align: MainAxisAlignment.spaceEvenly,
       actions: [_settingsButton()],
       dock: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           _Captioned(
             caption: 'Stop',
             child: RoundButton(
               key: const Key('disconnect'),
-              icon: Icons.stop_rounded,
-              label: 'Stop sending',
-              size: 56,
+              icon: Art.stop,
+              label: 'Stop playing there',
+              color: Look.track,
+              size: 60,
+              beat: true,
+              fx: (fx, box) => fx.stop(box),
               onTap: _disconnect,
             ),
           ),
           _Captioned(
             caption: s.paused ? 'Resume' : 'Pause',
-            child: FromHere(
-              builder: (context, fx, at) => RoundButton(
-                key: const Key('pause'),
-                icon: s.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                label: s.paused ? 'Resume' : 'Pause',
-                primary: true,
-                size: 64,
-                onTap: () {
-                  s.paused ? fx.shards(at(), count: 5) : fx.puff(at());
-                  _pause(!s.paused);
-                },
-              ),
+            child: RoundButton.coin(
+              key: const Key('pause'),
+              plays: s.paused,
+              label: s.paused ? 'Resume' : 'Pause',
+              color: Look.play,
+              size: 88,
+              fx: (fx, box) => s.paused ? fx.resume(box) : fx.pause(box),
+              onTap: () => _pause(!s.paused),
             ),
           ),
-          if (widget.platform.isPhone)
-            _Captioned(
-              caption: quiet ? 'Silent here' : 'Also here',
-              child: RoundButton(
-                key: const Key('quiet'),
-                icon: quiet ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                label: quiet
-                    ? 'Play on this phone too'
-                    : 'Silence this phone while sending',
-                active: quiet,
-                size: 56,
-                onTap: _toggleQuiet,
-              ),
-            )
-          else
-            const SizedBox(width: 72),
+          _Captioned(
+            caption: quiet ? 'Unmute here' : 'Mute here',
+            child: RoundButton(
+              key: const Key('quiet'),
+              icon: quiet ? Art.muted : Art.speaker,
+              label: quiet
+                  ? 'Play on this $here too'
+                  : 'Mute this $here',
+              active: quiet,
+              color: Look.track,
+              size: 60,
+              fx: (fx, box) => quiet ? fx.resume(box) : fx.pause(box),
+              onTap: _toggleQuiet,
+            ),
+          ),
         ],
       ),
       children: [
         ..._notes,
-        Center(
-          child: Floating(
-            moving: !silent,
-            child: ArtImage(Art.device(!widget.platform.isPhone), size: math.min(340, MediaQuery.sizeOf(context).height * 0.4)),
-          ),
+        SoundPath(
+          fromPhone: widget.platform.isPhone,
+          toPhone: !widget.platform.isPhone,
+          mode: silent ? SoundPathMode.still : SoundPathMode.flowing,
+          level: s.level,
         ),
         Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-        Text(name,
-            maxLines: 1, overflow: TextOverflow.ellipsis, style: Look.display),
-        const SizedBox(height: 6),
-        Text(
-          s.paused
-              ? 'Paused'
-              : s.idle
-                  ? 'Connected. Play something and it comes out over there.'
-                  : 'Playing there now',
-          key: const Key('capture-state'),
-          style: Look.body.copyWith(color: silent ? Look.dim : Look.accent),
-        ),
-        const SizedBox(height: 10),
-        _Signal(sendQuality(s), key: const Key('signal')),
-        const SizedBox(height: 26),
-        Waveform(level: silent ? 0 : s.level, height: 56),
-        if (quiet && widget.platform.isPhone) ...[
-          const SizedBox(height: 20),
-          Text('This phone is silent. Its volume comes back when you stop.',
-              style: Look.small),
-        ],
-        if (s.dropCount > 0) ...[
-          const SizedBox(height: 20),
-          Text('The Wi-Fi could not keep up for ${formatMs(s.dropCount * 10)}.',
-              key: const Key('dropped'),
-              style: Look.small.copyWith(color: Look.warn)),
-        ],
+            Text(
+              s.paused
+                  ? 'Paused'
+                  : s.idle
+                      ? 'Connected. Now play a song.'
+                      : 'Playing on',
+              key: const Key('capture-state'),
+              textAlign: TextAlign.center,
+              style: Look.body.copyWith(color: silent ? Look.dim : Look.accent),
+            ),
+            const SizedBox(height: 4),
+            Text(name,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: Look.display),
+            const SizedBox(height: 26),
+            Waveform(level: silent ? 0 : s.level, height: 56, color: Look.accent),
+            const SizedBox(height: 26),
+            _Signal(sendQuality(s), key: const Key('signal')),
+            if (s.quietRefused)
+              _small(
+                  'Muting this PC would silence the other device too. '
+                  'Try a plug in its headphone jack.',
+                  key: const Key('quiet-refused'),
+                  color: Look.warn)
+            else if (quiet && (widget.platform.isPhone || s.silentHere))
+              _small('This $here is muted. Its sound comes back when you stop.',
+                  key: const Key('silent-here')),
+            if (s.dropCount > 0)
+              _small('The Wi-Fi could not keep up for ${formatMs(s.dropCount * 10)}.',
+                  key: const Key('dropped'), color: Look.warn),
           ],
         ),
       ],
     );
   }
 
+  Widget _small(String text, {required Key key, Color color = Look.dim}) => Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: Text(text,
+            key: key,
+            textAlign: TextAlign.center,
+            style: Look.small.copyWith(color: color)),
+      );
+
   void _toggleQuiet() {
-    final on = !widget.settings.quiet;
+    // After a refusal the setting is still on, and a tap is another try.
+    final again = source.state?.quietRefused ?? false;
+    final on = again || !widget.settings.quiet;
     setState(() => widget.settings.quiet = on);
     widget.settings.save();
     unawaited(widget.platform.setQuiet(on));
@@ -490,7 +517,7 @@ class _Captioned extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        width: 72,
+        width: 88,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -518,7 +545,7 @@ class _Signal extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = switch (quality) {
       'good Wi-Fi' => Look.accent,
-      'fair Wi-Fi' => const Color(0xFFFFD27A),
+      'fair Wi-Fi' => Look.listen,
       'weak Wi-Fi' => Look.warn,
       _ => Look.dim,
     };
@@ -528,6 +555,7 @@ class _Signal extends StatelessWidget {
       _ => '${quality[0].toUpperCase()}${quality.substring(1)}',
     };
     return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Container(
           width: 8,
@@ -541,31 +569,33 @@ class _Signal extends StatelessWidget {
   }
 }
 
-/// The two devices, held together by the rings.
-class _Pair extends StatelessWidget {
-  const _Pair();
+/// A device to tap.
+class _Pick extends StatelessWidget {
+  const _Pick({
+    super.key,
+    required this.name,
+    required this.detail,
+    required this.isPhone,
+    required this.onTap,
+  });
+
+  final String name;
+  final String detail;
+  final bool isPhone;
+  final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => const FittedBox(
-        fit: BoxFit.scaleDown,
-        child: SizedBox(
-          width: 350,
-          height: 220,
-          child: Stack(
-            children: [
-              Positioned(
-                  left: 128,
-                  top: 0,
-                  child: Floating(child: ArtImage(Art.laptop, size: 220))),
-              Positioned(
-                  left: -8,
-                  top: 12,
-                  child: Floating(shift: 0.4, child: ArtImage(Art.phone, size: 200))),
-              Positioned(
-                  left: 122,
-                  top: 118,
-                  child: Floating(shift: 0.7, child: ArtImage(Art.rings, size: 96))),
-            ],
+  Widget build(BuildContext context) => Panel(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: DeviceRow(
+          name: name,
+          detail: detail,
+          isPhone: isPhone,
+          fx: (fx, box) => fx.picked(box),
+          onTap: onTap,
+          trailing: Opacity(
+            opacity: onTap == null ? 0.3 : 1,
+            child: const Coin(plays: true, yellow: false, size: 48),
           ),
         ),
       );

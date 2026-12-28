@@ -73,8 +73,8 @@ void main() {
     await mountHub(tester, state: fakeHubState(running: false));
     await settle(tester);
 
-    expect(find.text('Play on this PC'), findsOneWidget);
-    expect(find.text('Start'), findsOneWidget);
+    expect(find.text('Listen on this PC'), findsOneWidget);
+    expect(find.text('Listen'), findsOneWidget);
   });
 
   testWidgets('Start calls startHub with the configured port', (tester) async {
@@ -85,9 +85,9 @@ void main() {
     await settle(tester);
 
     expect(h.backend.calls, contains('startHub:48090:true'));
-    expect(find.text('Ready to play'), findsOneWidget);
+    expect(find.text('Ready to listen'), findsOneWidget);
     expect(find.byKey(const Key('empty')), findsOneWidget);
-    expect(find.byKey(const Key('this-name')), findsOneWidget);
+    expect(find.textContaining('Tap "'), findsOneWidget);
     // Never the 0.0.0.0 it binds: nobody can dial that.
     expect(find.textContaining('0.0.0.0'), findsNothing);
   });
@@ -128,7 +128,7 @@ void main() {
     await settle(tester);
 
     expect(find.byKey(const Key('pending-$pendingId')), findsOneWidget);
-    expect(find.textContaining('only if its screen shows the same'),
+    expect(find.textContaining('show the same numbers'),
         findsOneWidget);
     expect(
       tester.widget<SasDigits>(find.byKey(const Key('sas-$pendingId'))).code,
@@ -137,10 +137,12 @@ void main() {
     expect(find.byKey(const Key('allow-$pendingId')), findsOneWidget);
     expect(find.byKey(const Key('deny-$pendingId')), findsOneWidget);
 
+    await open(tester);
     await tester.tap(find.byKey(const Key('allow-$pendingId')));
     await settle(tester);
 
     expect(h.backend.calls, contains('approve:$pendingId'));
+    await open(tester);
     expect(find.byKey(const Key('pending-$pendingId')), findsNothing);
   });
 
@@ -151,10 +153,12 @@ void main() {
     );
     await settle(tester);
 
+    await open(tester);
     await tester.tap(find.byKey(const Key('deny-$pendingId')));
     await settle(tester);
 
     expect(h.backend.calls, contains('deny:$pendingId'));
+    await open(tester);
     expect(find.byKey(const Key('pending-$pendingId')), findsNothing);
   });
 
@@ -167,7 +171,7 @@ void main() {
 
     expect(find.byKey(const Key('peer-$peerId')), findsOneWidget);
     expect(find.text('Playing · good Wi-Fi'), findsOneWidget);
-    expect(find.text('Through WH-1000XM5'), findsOneWidget);
+    expect(find.text('Coming out of WH-1000XM5'), findsOneWidget);
   });
 
   testWidgets('an unapproved peer gets no mixer controls', (tester) async {

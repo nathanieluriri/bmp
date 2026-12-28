@@ -2,6 +2,7 @@
 library;
 
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:bmp_bridge/testing.dart';
 import 'package:bmp_ui/bmp_ui.dart';
@@ -43,21 +44,27 @@ Future<void> change(WidgetTester tester) async {
   await settle(tester);
 }
 
+/// Taps something whose effect hits before it acts.
+Future<void> press(WidgetTester tester, String key) async {
+  await tester.tap(find.byKey(Key(key)));
+  await tester.pump(const Duration(milliseconds: 270));
+}
+
 void main() {
   testWidgets('a phone can play: one tap and it is ready', (tester) async {
     final backend = FakeBmpBackend();
     final phone = FakePhone();
     await mountApp(tester, backend, phone);
-    expect(find.text('On this phone'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('go-play')));
+    expect(find.text('Hear another device on this phone'), findsOneWidget);
+    await press(tester, 'go-play');
     await change(tester);
 
     expect(backend.lastHub!.name, 'Pixel 8');
     expect(phone.calls, contains('hubStarted:192.168.1.30'));
-    expect(find.text('192.168.1.30:48090'), findsOneWidget);
-    expect(find.text('Ready to play'), findsOneWidget);
+    expect(find.textContaining('192.168.1.30:48090'), findsOneWidget);
+    expect(find.text('Ready to listen'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('start-stop')));
+    await press(tester, 'start-stop');
     await change(tester);
     expect(phone.calls, contains('hubStopped'));
     expect(find.byKey(const Key('go-play')), findsOneWidget);
@@ -69,7 +76,7 @@ void main() {
     final backend = FakeBmpBackend();
     final phone = FakePhone();
     await mountApp(tester, backend, phone);
-    await tester.tap(find.byKey(const Key('go-play')));
+    await press(tester, 'go-play');
     await change(tester);
     expect(phone.calls.where((c) => c.startsWith('hub:')), isEmpty);
 
@@ -99,7 +106,7 @@ void main() {
     final backend = FakeBmpBackend();
     final phone = FakePhone();
     await mountApp(tester, backend, phone);
-    await tester.tap(find.byKey(const Key('go-send')));
+    await press(tester, 'go-send');
     await change(tester);
     await tester.tap(find.byKey(const Key('hub-192.168.1.10:48090')));
     await change(tester);
@@ -113,15 +120,25 @@ void main() {
   testWidgets('a PC can send its own sound', (tester) async {
     final backend = FakeBmpBackend();
     await mountApp(tester, backend, BmpPlatform());
-    expect(find.text('On this PC'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('go-send')));
+    expect(find.text('Send this PC\'s sound to another device'), findsOneWidget);
+    await press(tester, 'go-send');
     await change(tester);
     await tester.tap(find.byKey(const Key('hub-192.168.1.10:48090')));
     await change(tester);
 
     expect(backend.lastSource!.loopback, isTrue);
     expect(backend.lastSource!.platform, 'windows');
-    expect(find.byKey(const Key('quiet')), findsNothing);
+    await close(tester);
+  });
+
+  testWidgets('closing the window ends the sending, so the PC is not left mute',
+      (tester) async {
+    final backend = FakeBmpBackend(source: fakeSourceState(silentHere: true));
+    await mountApp(tester, backend, BmpPlatform());
+    final exit = tester.binding.handleRequestAppExit();
+    await settle(tester);
+    expect(await exit, AppExitResponse.exit);
+    expect(backend.calls, contains('stopSource'));
     await close(tester);
   });
 
@@ -148,14 +165,14 @@ void main() {
     final backend = FakeBmpBackend();
     await mountApp(tester, backend, FakePhone());
     expect(canPop(), isTrue);
-    await tester.tap(find.byKey(const Key('go-send')));
+    await press(tester, 'go-send');
     await change(tester);
     expect(canPop(), isFalse);
     await tester.binding.handlePopRoute();
     await change(tester);
     expect(find.byKey(const Key('go-send')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('go-play')));
+    await press(tester, 'go-play');
     await change(tester);
     expect(canPop(), isTrue);
     await close(tester);
@@ -165,7 +182,7 @@ void main() {
     final backend = FakeBmpBackend()..failOn = 'startHub';
     final phone = FakePhone();
     await mountApp(tester, backend, phone);
-    await tester.tap(find.byKey(const Key('go-play')));
+    await press(tester, 'go-play');
     await change(tester);
     expect(find.byKey(const Key('hub-error')), findsOneWidget);
 
@@ -173,7 +190,7 @@ void main() {
       ..failOn = null
       ..sourceStateValue = fakeSourceState();
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.byKey(const Key('start-stop')));
+    await press(tester, 'start-stop');
     await settle(tester);
     expect(backend.calls,
         containsAllInOrder(['stopSource', 'startHub:48090:true']));
@@ -185,7 +202,7 @@ void main() {
     final backend = FakeBmpBackend();
     final phone = FakePhone();
     await mountApp(tester, backend, phone);
-    await tester.tap(find.byKey(const Key('go-send')));
+    await press(tester, 'go-send');
     await change(tester);
     backend.hubStateValue = fakeHubState();
     await tester.pump(const Duration(milliseconds: 500));
@@ -201,7 +218,7 @@ void main() {
       (tester) async {
     await mountApp(tester, FakeBmpBackend(hub: fakeHubState()), FakePhone(),
         intro: true);
-    expect(find.text('Ready to play'), findsOneWidget);
+    expect(find.text('Ready to listen'), findsOneWidget);
     expect(find.byKey(const Key('intro')), findsNothing);
     await close(tester);
   });
@@ -212,7 +229,7 @@ void main() {
     backend.hubStateValue = fakeHubState();
     await tester.pump(const Duration(milliseconds: 500));
     await change(tester);
-    expect(find.text('Ready to play'), findsOneWidget);
+    expect(find.text('Ready to listen'), findsOneWidget);
     await close(tester);
   });
 
@@ -223,7 +240,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 40));
     }
     expect(find.byKey(const Key('intro')), findsNothing);
-    await tester.tap(find.byKey(const Key('go-send')));
+    await press(tester, 'go-send');
     await change(tester);
     expect(find.byKey(const Key('browse')), findsOneWidget);
     await close(tester);
@@ -267,7 +284,7 @@ void main() {
 
     final backend = FakeBmpBackend();
     await mountApp(tester, backend, BmpPlatform(), directory: dir.path);
-    await tester.tap(find.byKey(const Key('go-play')));
+    await press(tester, 'go-play');
     await settle(tester);
     expect(backend.lastBufferMs, 250);
     await close(tester);
@@ -306,6 +323,36 @@ void main() {
     expect(fx.active, isFalse);
   });
 
+  testWidgets('an effect hits before its button acts, and a second tap waits',
+      (tester) async {
+    var acted = 0;
+    late FxController fx;
+    await tester.pumpWidget(Directionality(
+      textDirection: TextDirection.ltr,
+      child: FxLayer(child: Builder(builder: (context) {
+        fx = FxLayer.of(context);
+        return Center(
+          child: Pressable(
+            beat: true,
+            onTap: () => acted++,
+            child: const ColoredBox(
+                key: Key('it'),
+                color: Color(0xFFFFFFFF),
+                child: SizedBox.square(dimension: 80)),
+          ),
+        );
+      })),
+    ));
+    await tester.tap(find.byKey(const Key('it')));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect((fx.active, acted), (true, 0));
+    await tester.tap(find.byKey(const Key('it')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(acted, 1);
+    await tester.pumpAndSettle();
+    expect(acted, 1);
+  });
+
   testWidgets('every effect draws and then ends', (tester) async {
     late FxController fx;
     await tester.pumpWidget(Directionality(
@@ -317,9 +364,20 @@ void main() {
     ));
     fx
       ..snap(const Offset(200, 200))
-      ..pop(const Offset(100, 200))
-      ..puff(const Offset(300, 200))
-      ..ticks(const Offset(300, 300));
+      ..puff(const Offset(300, 200));
+    const box = Rect.fromLTWH(100, 100, 200, 80);
+    for (final effect in <void Function(Rect)>[
+      fx.tap, fx.play, fx.listen, fx.resume, fx.pause, fx.stop, fx.chosen, fx.copied,
+      fx.looked, fx.back, fx.open, fx.refused, fx.gone, fx.picked, fx.landed, fx.joined,
+      fx.ask, fx.linked,
+      (box) => fx.skip(box, forward: true),
+      (box) => fx.skip(box, forward: false),
+      (box) => fx.switched(box.center, on: true),
+      (box) => fx.switched(box.center, on: false),
+    ]) {
+      effect(box);
+      await tester.pump(const Duration(milliseconds: 40));
+    }
     expect(fx.active, isTrue);
     await tester.pumpAndSettle(const Duration(milliseconds: 40));
     expect(fx.active, isFalse);
