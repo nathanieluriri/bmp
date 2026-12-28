@@ -72,7 +72,7 @@ class HomePage extends StatelessWidget {
           icon: Art.gear,
           label: 'Settings',
           color: Look.card,
-          fx: (fx, box) => fx.open(box),
+          beat: true, turn: 1.6, fx: (fx, box) => fx.open(box),
           onTap: onSettings,
         ),
       ],

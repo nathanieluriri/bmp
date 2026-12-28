@@ -34,12 +34,16 @@ class Pressable extends StatefulWidget {
     this.fx,
     this.beat = false,
     this.lunge = 0,
+    this.turn = 0,
   });
 
   final VoidCallback? onTap;
 
   /// How far it leaps sideways when pressed.
   final double lunge;
+
+  /// How far it turns when pressed, in radians.
+  final double turn;
 
   /// Lets the effect hit before [onTap], for what takes the control off the screen.
   final bool beat;
@@ -61,9 +65,13 @@ class _PressableState extends State<Pressable> {
   bool _down = false;
   bool _focused = false;
 
+  /// A quick tap is held down long enough to be seen.
   void _press(bool on) {
-    if (mounted && _down != on) {
-      setState(() => _down = on);
+    _lift?.cancel();
+    if (on) {
+      setState(() => _down = true);
+    } else {
+      _lift = Timer(const Duration(milliseconds: 90), () => setState(() => _down = false));
     }
   }
 
@@ -80,11 +88,12 @@ class _PressableState extends State<Pressable> {
     });
   }
 
-  Timer? _waiting;
+  Timer? _waiting, _lift;
 
   @override
   void dispose() {
     _waiting?.cancel();
+    _lift?.cancel();
     super.dispose();
   }
 
@@ -121,6 +130,7 @@ class _PressableState extends State<Pressable> {
             builder: (context, x, child) => Transform(
               alignment: Alignment.center,
               transform: Matrix4.translationValues(widget.lunge * x, 0, 0)
+                ..rotateZ(widget.turn * x)
                 ..scaleByDouble(
                     1 + widget.give * 0.5 * x, 1 - widget.give * x, 1, 1),
               child: child,
@@ -226,6 +236,7 @@ class RoundButton extends StatelessWidget {
     this.fx,
     this.beat = false,
     this.lunge = 0,
+    this.turn = 0,
   }) : plays = null;
 
   /// A coin that flips between play and pause. Yellow if [color] is [Look.listen].
@@ -239,6 +250,7 @@ class RoundButton extends StatelessWidget {
     this.fx,
   })  : beat = false,
         lunge = 0,
+        turn = 0,
         icon = null,
         active = false,
         busy = false;
@@ -246,8 +258,8 @@ class RoundButton extends StatelessWidget {
   /// See [Pressable.beat].
   final bool beat;
 
-  /// See [Pressable.lunge].
-  final double lunge;
+  /// See [Pressable.lunge] and [Pressable.turn].
+  final double lunge, turn;
   final Art? icon;
 
   /// Which side a coin shows.
@@ -279,6 +291,7 @@ class RoundButton extends StatelessWidget {
         fx: fx,
         beat: beat,
         lunge: lunge,
+        turn: turn,
         child: icon == null
             ? Coin(plays: plays!, yellow: color == Look.listen, size: size)
             : Container(

@@ -399,7 +399,7 @@ class FxController extends ChangeNotifier {
             stiffness: say == Say.hush ? 60 : 420, damping: say == Say.hush ? 15.5 : 16)
           ..to = 1,
     ];
-    final gap = switch (say) { Say.jump => 0.028, Say.dash => 0.014, Say.hush => 0.07 };
+    final gap = switch (say) { Say.jump => 0.028, Say.dash => 0.004, Say.hush => 0.07 };
     var last = 0.0;
     late final _Live me;
     me = _add(hold + letters.length * gap + _leave, lettering: true, (canvas, k, t) {
@@ -423,12 +423,12 @@ class FxController extends ChangeNotifier {
         switch (say) {
           case Say.jump:
             FxPieces.cut(canvas, cut, home + Offset(0, ((1 - x) * 0.9 - gone * 0.7) * cap),
-                size * (x * (1 - gone)),
+                size * (math.min(x, 1.04) * (1 - gone)),
                 turn: bow * 0.1 + (1 - x) * (i.isEven ? -0.5 : 0.5));
           case Say.dash:
             final rush = (1 - x).abs();
             FxPieces.cut(canvas, cut, home + Offset(((x - 1) * 2.2 + gone * 3) * cap, 0),
-                Size(size.width * (1 + rush * 0.8 + gone), size.height * (1 - gone * 0.4)),
+                Size(size.width * (1 + rush * 0.3 + gone * 0.3), size.height * (1 - gone * 0.4)),
                 alpha: math.min(1, x * 3) * (1 - gone));
           case Say.hush:
             FxPieces.cut(canvas, cut, home + Offset(0, ((x - 1) * 0.5 + gone * 0.25) * cap),
@@ -503,8 +503,14 @@ class FxController extends ChangeNotifier {
     final d = forward ? 1.0 : -1.0;
     lines(box.center - Offset(d * 16, 0),
         direction: forward ? math.pi : 0, count: 6, length: 26, spread: 17);
-    puff(box.center - Offset(d * 28, -8), size: 9, drift: Offset(-d * 24, -8));
-    shards(box.center, count: 5, size: 11, speed: 300, direction: forward ? 0 : math.pi, arc: 1.2);
+    puff(box.bottomCenter - const Offset(0, 8), size: 8, drift: Offset(-d * 8, 10));
+    shards(box.center + Offset(d * 16, 0),
+        count: 6,
+        size: 11,
+        speed: 520,
+        direction: forward ? -0.5 : math.pi + 0.5,
+        arc: 2.6,
+        of: const ['cube', 'gem']);
     notes(box.topCenter, count: 2, spread: 16, rise: 60);
     word('ZOOM!', _above(box, 26), width: 96, say: Say.dash, hold: 0.42);
   }
@@ -526,6 +532,7 @@ class FxController extends ChangeNotifier {
     ring(at, radius: 30);
     ticks(at, count: 5, direction: -math.pi / 2, radius: 14);
     shards(at, count: 5, size: 11, speed: 200, of: const ['gem']);
+    word('YES!', at - const Offset(20, 46), width: 90, hold: 0.24);
   }
 
   void copied(Rect box) {
@@ -548,7 +555,11 @@ class FxController extends ChangeNotifier {
 
   void open(Rect box) {
     ring(box.center, radius: 40);
-    ticks(box.center, count: 5, direction: math.pi * 0.75, radius: 26);
+    puff(box.bottomLeft, size: 10, drift: const Offset(-16, 12));
+    puff(box.bottomRight, size: 9, drift: const Offset(12, 12));
+    shards(box.center,
+        count: 8, size: 12, speed: 300, arc: math.pi * 1.6, of: const ['ring', 'gem']);
+    word('OPEN!', box.center + const Offset(-70, 58), width: 130, hold: 0.24);
   }
 
   void refused(Rect box) {

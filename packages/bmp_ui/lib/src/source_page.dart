@@ -210,7 +210,7 @@ class _SourcePageState extends State<SourcePage> {
         icon: Art.gear,
         label: 'Settings',
         color: Look.card,
-        fx: (fx, box) => fx.open(box),
+        beat: true, turn: 1.6, fx: (fx, box) => fx.open(box),
         onTap: widget.onSettings,
       );
 
