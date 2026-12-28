@@ -107,3 +107,64 @@ fn the_mute_is_left_alone_while_nothing_plays() {
     drop(tap);
     assert_eq!(mute.get(), Some(false), "the sound has to come back");
 }
+
+#[test]
+#[ignore = "needs a sound card and a tone"]
+fn a_mute_by_hand_is_got_around_as_well_and_stays() {
+    let peak = Arc::new(Mutex::new(0f32));
+    let p = peak.clone();
+    let tap = Loopback::start(
+        Box::new(move |pcm| {
+            let mut p = p.lock().unwrap();
+            *p = pcm.iter().fold(*p, |a, s| a.max(s.abs()));
+        }),
+        || {},
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    // Not through `Endpoint`, which would take it for BMP's own.
+    keyboard_mute();
+    std::thread::sleep(Duration::from_secs(1));
+    let mute = Endpoint::default_output();
+    assert_eq!(mute.get(), Some(true));
+    *peak.lock().unwrap() = 0.0;
+    std::thread::sleep(Duration::from_secs(2));
+    println!("muted by hand: peak {:.3}", *peak.lock().unwrap());
+    assert!(*peak.lock().unwrap() > 0.01);
+    drop(tap);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(mute.get(), Some(true), "that mute is not BMP's to undo");
+    keyboard_mute();
+}
+
+fn keyboard_mute() {
+    let sent = std::process::Command::new("powershell")
+        .args(["-Command", "(New-Object -ComObject WScript.Shell).SendKeys([char]173)"])
+        .status();
+    assert!(sent.unwrap().success());
+}
+
+#[test]
+#[ignore = "needs a sound card"]
+fn a_mute_left_by_a_crash_is_given_back() {
+    let mute = Endpoint::default_output();
+    assert!(mute.set(true));
+    // What a new process finds, minus the claim that this one still has on it.
+    std::fs::copy(
+        std::env::temp_dir().join("bmp-muted-outputs"),
+        std::env::temp_dir().join("bmp-muted-outputs.kept"),
+    )
+    .unwrap();
+    mute.set(false);
+    std::fs::rename(
+        std::env::temp_dir().join("bmp-muted-outputs.kept"),
+        std::env::temp_dir().join("bmp-muted-outputs"),
+    )
+    .unwrap();
+    keyboard_mute();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(mute.get(), Some(true));
+    bmp_audio_engine::quiet::give_back();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(mute.get(), Some(false));
+}

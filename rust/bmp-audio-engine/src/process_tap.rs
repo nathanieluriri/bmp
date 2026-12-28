@@ -25,7 +25,7 @@ const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const VT_BLOB: u16 = 65;
 /// In units of 100 ns.
 const BUFFER: i64 = 1_000_000;
-const ANSWER: Duration = Duration::from_secs(3);
+const ANSWER: Duration = Duration::from_secs(1);
 
 /// A running capture. Dropping it stops the capture.
 pub struct ProcessTap {

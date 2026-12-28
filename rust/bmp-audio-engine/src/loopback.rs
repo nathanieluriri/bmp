@@ -97,7 +97,7 @@ fn run(_: OnPcm, _: impl FnMut(), shared: &Shared) {
 
 #[cfg(feature = "device")]
 fn run(mut on_pcm: OnPcm, mut idle: impl FnMut(), shared: &Shared) {
-    use crate::quiet::{Endpoint, Heard, Quiet};
+    use crate::quiet::{Endpoint, Heard, Mute, Quiet};
     use cpal::traits::StreamTrait;
     let heard = Arc::new(AtomicU8::new(0));
     let ear = heard.clone();
@@ -108,36 +108,54 @@ fn run(mut on_pcm: OnPcm, mut idle: impl FnMut(), shared: &Shared) {
     });
     let on_pcm = Arc::new(Mutex::new(on_pcm));
     let watch = crate::devices::DefaultWatch::spawn();
-    let mut has_process_tap = true;
+    let mut quiet: Option<Quiet<Endpoint>> = None;
+    let mut answered = 0;
+    // The request for which the capture of programs has failed. A new one tries again.
+    let mut hopeless = None;
+    crate::quiet::give_back();
     while !shared.stop.load(Ordering::Relaxed) {
         let broken = Arc::new(AtomicBool::new(false));
-        let quietly = shared.quiet_request.load(Ordering::Relaxed) != 0;
+        let request = shared.quiet_request.load(Ordering::Relaxed);
+        let mut by_hand = Endpoint::default_output();
         let mut opened = Err(String::new());
-        if quietly && has_process_tap {
+        if hopeless != Some(request) && (request != 0 || by_hand.get() == Some(true)) {
             opened = open_process_tap(on_pcm.clone(), broken.clone());
             if let Err(e) = &opened {
                 log::info!("bmp: capturing the output instead of the programs: {e}");
-                has_process_tap = false;
+                hopeless = Some(request);
             }
         }
-        let beside_the_driver = opened.is_ok();
-        if !beside_the_driver {
+        let programs = opened.is_ok();
+        if !programs {
             opened = open(on_pcm.clone(), broken.clone());
         }
         if let Ok(mut e) = shared.error.lock() {
             *e = opened.as_ref().err().cloned();
         }
-        let name = opened.as_ref().map(|o| o.1.clone()).unwrap_or_default();
-        let retry = std::time::Instant::now();
-        let mut quiet: Option<Quiet<Endpoint>> = None;
-        let mut answered = 0;
+        if opened.is_err() {
+            // Without an output at all nothing is known about the capture of programs.
+            hopeless = None;
+        }
+        let mut name = opened.as_ref().map(|o| o.1.clone()).unwrap_or_default();
+        let since = std::time::Instant::now();
+        let mut ticks = 0u32;
         while !shared.stop.load(Ordering::Relaxed) {
             std::thread::sleep(POLL);
             idle();
+            ticks = ticks.wrapping_add(1);
             let now = std::time::Instant::now();
             let request = shared.quiet_request.load(Ordering::Relaxed);
-            if request != 0 && has_process_tap && !beside_the_driver {
+            let muted = || ticks.is_multiple_of(10) && by_hand.get() == Some(true);
+            if opened.is_ok() && !programs && hopeless != Some(request) && (request != 0 || muted())
+            {
                 break;
+            }
+            let moved = watch.current().filter(|n| *n != name);
+            if let (true, Some(n)) = (programs, &moved) {
+                // Programs are captured wherever they play, so only the mute moves.
+                name.clone_from(n);
+                by_hand = Endpoint::default_output();
+                answered = 0;
             }
             if request != answered && opened.is_ok() {
                 answered = request;
@@ -152,20 +170,29 @@ fn run(mut on_pcm: OnPcm, mut idle: impl FnMut(), shared: &Shared) {
             };
             let local = quiet.as_mut().map_or(0, |q| {
                 q.tick(now, heard);
-                if q.refused() { 2 } else { q.silent() as u8 }
+                if q.refused() || q.deaf() { 2 } else { q.silent() as u8 }
             });
             shared.local.store(local, Ordering::Relaxed);
-            let moved = watch.current().is_some_and(|n| n != name);
+            if programs && quiet.as_ref().is_some_and(|q| q.deaf()) {
+                hopeless = Some(request);
+                answered = 0;
+                break;
+            }
+            if broken.load(Ordering::Relaxed) {
+                if programs && since.elapsed().as_secs() < 2 {
+                    hopeless = Some(request);
+                }
+                break;
+            }
             let give_up = match &opened {
-                Ok(_) => broken.load(Ordering::Relaxed) || moved,
-                Err(_) => retry.elapsed().as_secs() >= 2,
+                Ok(_) => !programs && moved.is_some(),
+                Err(_) => since.elapsed().as_secs() >= 2,
             };
             if give_up {
+                answered = 0;
                 break;
             }
         }
-        // The sound comes back here before the capture ends.
-        drop(quiet);
         if let Ok((Tap::Output(stream), _)) = &opened {
             let _ = stream.pause();
         }

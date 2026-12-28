@@ -15,19 +15,19 @@ Two audiences:
 ### 1. Rust
 
 ```sh
-cargo test --workspace                 # 230 tests
+cargo test --workspace                 # 233 tests
 cargo build --release -p bmp-cli       # must be warning-free
 ```
 
 Result on the current tree:
 
 ```
-bmp-audio-engine     79 passed (unit) + 25 passed (integration)
+bmp-audio-engine     82 passed (unit) + 25 passed (integration)
 bmp-common           26 passed (unit) + 33 passed (integration)
 bmp-networking       36 passed (unit) + 19 (stream) + 10 (uplink)
 bmp-bridge            1 passed (hub and source through the app-facing API)
 bmp-cli               1 passed (hub_stops)
-                     230 passed; 0 failed
+                     233 passed; 0 failed
 ```
 
 `bmp-networking/tests/uplink.rs` is where the rebuilt link is proven: through a relay
@@ -311,7 +311,7 @@ Added by the rebuild in §D. None of these has run on hardware:
 | Pause is silent at once, from either end | **NOT TESTED** (audibility) | The hub's playout reaching silence is unit-tested; the ear and the media keys are not. |
 | The phone as a hub, screen off, app swiped away | **NOT TESTED** | Runbook step 7. |
 | The PC as a source (WASAPI loopback) | **NOT TESTED** | Cross-compiled only. Runbook step 7. |
-| Silencing the PC while it sends | **NOT TESTED** | The decision whether the mute reaches the capture is unit-tested (`quiet.rs`); no real driver has been tried. Runbook step 7. |
+| Silencing the PC while it sends | **PASS** on a virtual sound card, laptop **NOT TESTED** | The `silence` job of the windows workflow, on demand: a steady tone, the output muted, 8 000 ms captured in 8 000 with no silent block, and the mute given back (`tests/silence.rs`). A laptop whose driver mutes its own loopback still has to be tried. Runbook step 7. |
 | Fewer dropouts on real Wi-Fi | **NOT TESTED** | Compare `repaired`, `lost` and `dropouts` under "Under the hood" after 30 minutes. |
 
 ### Things to look for that the container cannot show you

@@ -179,8 +179,7 @@ jobs:
           path: apps/desktop/build/windows/x64/runner/Release
           if-no-files-found: error
 
-  # The runner has no sound card, so this installs a virtual one. By default its
-  # driver keeps its loopback silent, which is the fault that BMP has to get around.
+  # The runner has no sound card, so this installs a virtual one.
   # Only on demand: it depends on a download from somebody else.
   silence:
     name: Silence this PC, on a real Windows sound stack
@@ -216,6 +215,14 @@ jobs:
           Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Format-Table -AutoSize
           Get-ComputerInfo -Property OsName, OsBuildNumber | Format-List
 
+      - name: Look for a setting in which its own loopback is silent
+        shell: pwsh
+        run: |
+          Get-ChildItem cable | Select-Object Name, Length | Format-Table -AutoSize
+          Get-ChildItem HKLM:\SOFTWARE\VB-Audio -Recurse -ErrorAction SilentlyContinue | Format-List
+          pnputil /enum-drivers /class MEDIA
+          Select-String -Path cable\*.inf -Pattern 'LoopBack', 'KSNODETYPE', 'DriverVer' | Format-Table -AutoSize -Wrap
+
       - name: Mute the output and listen to the capture
         shell: pwsh
         run: |
@@ -244,6 +251,20 @@ jobs:
           }
           Listen the_outputs_own_loopback_under_the_same_mute
           Listen the_output_is_muted_and_the_capture_still_hears
+          foreach ($value in 0, 1, 2) {
+            reg add HKLM\SOFTWARE\VB-Audio\Cable /v VBAudioCableWDM_LoopBack /t REG_DWORD /d $value /f
+            Get-PnpDevice -Class MEDIA -Status OK | ForEach-Object { pnputil /restart-device $_.InstanceId }
+            Restart-Service AudioEndpointBuilder -Force
+            Start-Service Audiosrv
+            Stop-Process $tone -ErrorAction SilentlyContinue
+            $tone = Start-Process powershell -ArgumentList '-ExecutionPolicy', 'Bypass', '-File', 'tone.ps1' -PassThru
+            Start-Sleep 12
+            Write-Output "LoopBack = $value"
+            Listen the_outputs_own_loopback_under_the_same_mute
+            Listen the_output_is_muted_and_the_capture_still_hears
+          }
+          Listen a_mute_by_hand_is_got_around_as_well_and_stays
+          Listen a_mute_left_by_a_crash_is_given_back
           Stop-Process $tone
           Listen the_mute_is_left_alone_while_nothing_plays
           if ($failed) { exit 1 }

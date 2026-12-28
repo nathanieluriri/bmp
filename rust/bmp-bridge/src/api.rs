@@ -678,6 +678,7 @@ fn open_engine(cfg: EngineConfig) -> Result<AudioEngine, String> {
 /// the mix written out as WAV) which is how the pipeline is tested on a machine
 /// with no sound hardware.
 pub async fn start_hub(cfg: HubStartDto) -> Result<HubStateDto, String> {
+    bmp_audio_engine::quiet::give_back();
     let slot = hub_slot();
     {
         let guard = slot.lock().map_err(|_| "hub state poisoned".to_string())?;
@@ -1110,6 +1111,7 @@ fn local_ip() -> Option<std::net::Ipv4Addr> {
 /// Find hubs by mDNS and by broadcast at once. Either one alone misses networks
 /// the other gets through.
 pub async fn scan_hubs(timeout_ms: u64) -> Result<Vec<FoundHubDto>, String> {
+    bmp_audio_engine::quiet::give_back();
     let window = Duration::from_millis(timeout_ms.max(200));
     let mut targets = vec![SocketAddr::from(([255, 255, 255, 255], DEFAULT_PORT))];
     if let Some(ip) = local_ip() {
