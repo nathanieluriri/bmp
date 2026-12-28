@@ -18,11 +18,14 @@ const double _tau = math.pi * 2;
 typedef _Draw = void Function(Canvas canvas, double k, double t);
 
 class _Live {
-  _Live(this.life, this.draw, {this.lettering = false});
+  _Live(this.life, this.draw, {this.lettering = false, this.then});
 
   double life;
   final bool lettering;
   final _Draw draw;
+
+  /// What it sets off when it is over.
+  final VoidCallback? then;
   double age = 0;
 }
 
@@ -56,8 +59,8 @@ class FxController extends ChangeNotifier {
 
   double _rnd(double a, double b) => a + _random.nextDouble() * (b - a);
 
-  _Live _add(double life, _Draw draw, {bool lettering = false}) {
-    final e = _Live(life, draw, lettering: lettering);
+  _Live _add(double life, _Draw draw, {bool lettering = false, VoidCallback? then}) {
+    final e = _Live(life, draw, lettering: lettering, then: then);
     if (!calm) {
       _live.add(e);
       notifyListeners();
@@ -69,7 +72,11 @@ class FxController extends ChangeNotifier {
     for (final e in _live) {
       e.age += dt;
     }
-    _live.removeWhere((e) => e.age >= e.life);
+    final over = _live.where((e) => e.age >= e.life).toList();
+    _live.removeWhere(over.contains);
+    for (final e in over) {
+      e.then?.call();
+    }
   }
 
   void _paint(Canvas canvas) {
@@ -80,28 +87,65 @@ class FxController extends ChangeNotifier {
     }
   }
 
-  /// A star that snaps open, with chips of light flying out of it.
+  /// A star that snaps open, holds, and flies apart.
   void burst(Offset at, {double radius = 44}) {
     final turn = _rnd(-0.5, 0.5);
     final rays = [
       for (var i = 0; i < 11; i++)
         (i / 11 * _tau + _rnd(-0.18, 0.18), _rnd(0.8, 1.5), _rnd(2.4, 4.6)),
     ];
-    _add(0.62, (canvas, k, t) {
+    // A small one sits on a control, which has to be seen again sooner.
+    final hold = radius < 40 ? 0.2 : 0.32;
+    final splinters = [
+      for (var i = 0; i < 6; i++)
+        (
+          (i + 0.5) / 6 * _tau,
+          radius * _rnd(1.0, 2.4),
+          _rnd(-2.4, 2.4),
+          hold + _rnd(0, 0.05),
+          _rnd(0.24, 0.42),
+        ),
+    ];
+    _add(hold + 0.48, (canvas, k, t) {
       for (final (a, reach, width) in rays) {
         final head = radius * (0.9 + reach * easeOut(_phase(t, 0.03, 0.3)));
         final tail = radius * (0.9 + reach * easeIn(_phase(t, 0.08, 0.3)));
         if (head - tail > 1) _streak(canvas, at, a, tail, head, width);
       }
-      final open = easeBack(_phase(t, 0, 0.2)), close = 1 - easeIn(_phase(t, 0.34, 0.26));
-      FxPieces.draw(canvas, 'star', at, radius * 2.7 * open * close,
-          turn: turn - (1 - open) * 0.9 + easeIn(_phase(t, 0.34, 0.28)) * 0.8);
-      final flash = easeBack(_phase(t, 0.05, 0.18)) * (1 - easeIn(_phase(t, 0.24, 0.2)));
+      final large = radius * 2.7 * easeBack(_phase(t, 0, 0.2));
+      final facing = turn - (1 - easeBack(_phase(t, 0, 0.2))) * 0.9;
+      if (t < hold) {
+        FxPieces.draw(canvas, 'star', at, large, turn: facing);
+      } else {
+        for (final (a, reach, spin, late, last) in splinters) {
+          final age = _phase(t, late, last);
+          if (age == 1) continue;
+          final middle = Offset.fromDirection(a, radius * 0.62);
+          final way = at + Offset.fromDirection(a + facing, radius * 0.62 + reach * easeOut(age));
+          canvas
+            ..save()
+            ..translate(way.dx, way.dy + 90 * age * age)
+            ..rotate(facing + spin * age)
+            // It turns its edge to the viewer, so it thins to a sliver.
+            ..scale(math.cos(age * math.pi / 2), 1 - age * 0.35)
+            ..translate(-middle.dx, -middle.dy)
+            ..clipPath(Path()
+              ..addPolygon([
+                Offset.zero,
+                Offset.fromDirection(a - _tau / 12, radius * 2),
+                Offset.fromDirection(a + _tau / 12, radius * 2),
+              ], true));
+          FxPieces.draw(canvas, 'star', Offset.zero, large);
+          canvas.restore();
+        }
+      }
+      final flash = easeBack(_phase(t, 0.05, 0.18)) * (1 - easeIn(_phase(t, hold - 0.1, 0.16)));
       FxPieces.draw(canvas, 'flash', at, radius * 1.7 * flash, turn: -turn + t);
     });
   }
 
-  /// Solid chips that tumble and fall.
+  /// Solid chips. They leave stretched by their speed, land on [floor], bounce and
+  /// burst. Every third one comes at the viewer and falls past the screen.
   void shards(
     Offset at, {
     int count = 7,
@@ -109,26 +153,72 @@ class FxController extends ChangeNotifier {
     double size = 14,
     double direction = -math.pi / 2,
     double arc = math.pi,
+    double? floor,
+    List<String> of = _solids,
   }) {
+    final ground = floor ?? at.dy + 40 + size * 3;
     for (var i = 0; i < count; i++) {
       final v = Offset.fromDirection(
           direction + (count == 1 ? 0 : (i / (count - 1) - 0.5) * arc) + _rnd(-0.2, 0.2),
           speed * _rnd(0.6, 1.2));
-      final kind = _solids[_random.nextInt(_solids.length)];
+      final kind = of[_random.nextInt(of.length)];
       final near = i % 3 == 0;
-      final large = size * (near ? _rnd(1.9, 2.4) : _rnd(0.9, 1.4)), spin = _rnd(9, 18), first = _random.nextInt(12);
-      _add(_rnd(0.75, 1.0), (canvas, k, t) {
-        final frame = (first + t * spin).floor() % 12;
-        FxPieces.draw(
-            canvas,
-            '${kind}_${frame.toString().padLeft(2, '0')}',
-            at + v * _dragged(t) + Offset(0, (near ? 620 : 420) * t * t),
-            large *
-                math.min(1, t * 18) *
-                (near ? 1 + t * 0.7 : 1) *
-                (1 - easeIn(_phase(k, 0.6, 0.4))));
+      final large = size * (near ? _rnd(1.9, 2.4) : _rnd(0.9, 1.4));
+      final spin = _rnd(9, 18), first = _random.nextInt(12);
+      final lands = ground + _rnd(-8, 14), pull = near ? 900.0 : 560.0;
+      Offset flight(double t) => at + v * _dragged(t) + Offset(0, pull * t * t);
+
+      var hit = 0.06;
+      while (hit < 1.1 && (near || flight(hit).dy < lands)) {
+        hit += 0.01;
+      }
+      const hop = 0.24, pop = 0.16;
+      final height = large * _rnd(1.0, 1.8);
+      _add(near ? hit : hit + hop + pop, (canvas, k, t) {
+        final frame = '${kind}_${((first + t * spin).floor() % 12).toString().padLeft(2, '0')}';
+        if (t < hit) {
+          final here = flight(t), before = flight(math.max(0, t - 0.035));
+          final way = here - before;
+          if (t < 0.2 && way.distance > 6) {
+            _streak(canvas, here - way * 2.2, way.direction, 0, way.distance * 2.2, large * 0.35);
+          }
+          final pulled = math.min(0.5, way.distance / 34) * (1 - _phase(t, 0.1, 0.25));
+          _solid(canvas, frame, here, large * math.min(1, t * 18) * (near ? 1 + t * 0.9 : 1),
+              along: way.direction, stretch: 1 + pulled);
+          return;
+        }
+        final since = t - hit, over = _phase(since, 0, hop);
+        final here = flight(hit) + Offset(v.dx * 0.12 * easeOut(_phase(since, 0, hop + pop)), 0);
+        final up = height * 4 * over * (1 - over);
+        final flat = math.max(1 - _phase(since, 0, 0.07), over == 1 ? 1 - _phase(since, hop, 0.07) : 0);
+        if (since < hop + 0.05) {
+          _solid(canvas, frame, here - Offset(0, up), large, stretch: 1 + 0.45 * flat);
+        }
+        for (final side in const [-1.0, 1.0]) {
+          FxPieces.draw(
+              canvas,
+              'cloud${first % 4}_0${(_phase(since, 0.02, 0.26) * 7).round()}',
+              flight(hit) + Offset(side * large * (0.5 + 0.6 * easeOut(_phase(since, 0, 0.26))), large * 0.4),
+              since < 0.28 ? large * 0.7 : 0);
+        }
+        final gone = _phase(since, hop + 0.02, pop - 0.02);
+        if (gone > 0) {
+          FxPieces.draw(canvas, 'spark', here, large * 1.7 * math.sin(gone * math.pi), turn: gone);
+        }
       });
     }
+  }
+
+  /// A solid pulled long in the direction [along]. Its area stays the same.
+  static void _solid(Canvas canvas, String piece, Offset at, double size,
+      {double along = 0, double stretch = 1}) {
+    canvas
+      ..save()
+      ..translate(at.dx, at.dy)
+      ..rotate(along)
+      ..scale(stretch, 1 / stretch);
+    FxPieces.draw(canvas, piece, Offset.zero, size, turn: -along);
+    canvas.restore();
   }
 
   static const _solids = ['cube', 'gem', 'ring', 'bead'];
@@ -376,7 +466,8 @@ class FxController extends ChangeNotifier {
 
   void play(Rect box) {
     burst(box.center, radius: 74);
-    shards(box.center, count: 10, speed: 460, size: 22, arc: math.pi * 1.5);
+    shards(box.center,
+        count: 10, speed: 460, size: 22, arc: math.pi * 1.5, floor: box.bottom + 10);
     notes(box.center, count: 6, spread: box.width * 0.42, rise: 210);
     word('PLAY!', box.center, width: 230, hold: 0.28);
   }
@@ -392,7 +483,7 @@ class FxController extends ChangeNotifier {
   void resume(Rect box) {
     ring(box.center, radius: box.shortestSide * 0.95);
     notes(box.topCenter, count: 4, spread: 64, rise: 100);
-    shards(box.center, count: 6, size: 13, speed: 300);
+    shards(box.center, count: 6, size: 13, speed: 300, floor: box.bottom, of: const ['bead']);
     word('BOOM!', _above(box, 44), width: 150);
   }
 
@@ -421,7 +512,7 @@ class FxController extends ChangeNotifier {
   void switched(Offset at, {required bool on}) {
     if (on) {
       ring(at, radius: 34);
-      shards(at, count: 6, size: 10, speed: 230);
+      shards(at, count: 6, size: 10, speed: 230, of: const ['ring']);
       sparkle(at + const Offset(20, -20));
       sparkle(at + const Offset(-24, -14), size: 16, life: 0.55);
       word('CLICK!', at - const Offset(0, 50), width: 110, hold: 0.3);
@@ -434,7 +525,7 @@ class FxController extends ChangeNotifier {
     final at = Offset(box.right - 14, box.center.dy);
     ring(at, radius: 30);
     ticks(at, count: 5, direction: -math.pi / 2, radius: 14);
-    shards(at, count: 5, size: 9, speed: 200);
+    shards(at, count: 5, size: 11, speed: 200, of: const ['gem']);
   }
 
   void copied(Rect box) {
@@ -496,17 +587,38 @@ class FxController extends ChangeNotifier {
     word('HEY!', _above(box, 30), width: 150);
   }
 
+  /// The sound of one device and the ears of the other rush together, and then it hits.
   void linked(Rect box) {
-    burst(box.center, radius: 66);
-    bolts(box);
-    shards(box.center, count: 14, speed: 460, size: 18, arc: math.pi * 1.6);
-    notes(box.center, count: 6, spread: 140, rise: 170);
-    word('TADA!', _above(box, 26), width: 210);
+    final middle = box.center;
+    final rays = [
+      for (var i = 0; i < 14; i++) (i / 14 * _tau + _rnd(-0.15, 0.15), _rnd(110, 190), _rnd(0, 0.12)),
+    ];
+    _add(0.41, then: () {
+      burst(middle, radius: 72);
+      bolts(box);
+      shards(middle, count: 14, speed: 460, size: 18, arc: math.pi * 1.6, floor: box.bottom + 60);
+      notes(middle, count: 6, spread: 140, rise: 170);
+      word('TADA!', _above(box, 26), width: 210);
+    }, (canvas, k, t) {
+      for (final (a, far, late) in rays) {
+        final head = far * (1 - easeIn(_phase(t, 0.1 + late, 0.22)));
+        final tail = far * (1 - easeIn(_phase(t, 0.16 + late, 0.22)));
+        if (tail - head > 1) _streak(canvas, middle, a, head, tail, 4);
+      }
+      // Back first, then in.
+      final back = math.sin(_phase(t, 0, 0.24) * math.pi) * 0.16;
+      final near = easeIn(_phase(t, 0.14, 0.27));
+      for (final (piece, side) in const [('note_teal', -1.0), ('note_yellow', 1.0)]) {
+        final from = Offset(side * box.width * 0.36, 0);
+        final here = middle + from * (1 + back - near) - Offset(0, 46 * math.sin(near * math.pi));
+        _solid(canvas, piece, here, 58 * easeBack(_phase(t, 0, 0.16)), stretch: 1 + near * 0.5);
+      }
+    });
   }
 
   void snap(Offset at) {
     burst(at, radius: 56);
-    shards(at, count: 9, speed: 340, size: 15);
+    shards(at, count: 9, speed: 340, size: 15, of: const ['cube', 'gem']);
     word('SNAP!', at - const Offset(0, 96), width: 180, hold: 0.28);
   }
 }

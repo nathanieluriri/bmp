@@ -335,7 +335,10 @@ void main() {
           child: Pressable(
             beat: true,
             onTap: () => acted++,
-            child: const SizedBox.square(key: Key('it'), dimension: 80),
+            child: const ColoredBox(
+                key: Key('it'),
+                color: Color(0xFFFFFFFF),
+                child: SizedBox.square(dimension: 80)),
           ),
         );
       })),
