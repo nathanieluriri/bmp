@@ -1,7 +1,7 @@
 // The in-SDK Material library is deliberate, see AGENTS.md.
 // ignore_for_file: deprecated_member_use
 
-/// The first question: where should the sound play?
+/// The first question: play, or listen?
 library;
 
 import 'package:flutter/material.dart';
@@ -39,37 +39,40 @@ class HomePage extends StatelessWidget {
     final cards = [
       _Choice(
         key: const Key('go-send'),
-        title: 'On another device',
-        detail: 'Send this $here\'s sound to it.',
-        color: Look.teal,
-        art: Art.device(!isPhone),
+        title: 'Play',
+        detail: 'Send this $here\'s sound to another device',
+        color: Look.play,
+        icon: Icons.play_arrow_rounded,
+        fx: (fx, box) => fx.play(box),
         onTap: onSend,
       ),
       _Choice(
         key: const Key('go-play'),
-        title: 'On this $here',
-        detail: 'Play what other devices send.',
-        color: Look.ember,
-        art: Art.device(isPhone),
+        title: 'Listen',
+        detail: 'Hear another device on this $here',
+        color: Look.listen,
+        icon: Icons.headphones_rounded,
+        fx: (fx, box) => fx.listen(box),
         onTap: onPlay,
       ),
     ];
     return Stage(
-      color: Look.teal,
-      width: 920,
+      width: 860,
       align: MediaQuery.sizeOf(context).width < 700 ? null : MainAxisAlignment.center,
       leading: Row(
         children: [
-          const ArtImage(Art.rings, size: 44),
+          const Logo(size: 40),
           const SizedBox(width: 8),
           Text('BMP', style: Look.title),
         ],
       ),
       actions: [
-        GlassButton(
+        RoundButton(
           key: const Key('settings'),
           icon: Icons.settings_rounded,
           label: 'Settings',
+          color: Look.card,
+          fx: (fx, box) => fx.open(box),
           onTap: onSettings,
         ),
       ],
@@ -79,16 +82,20 @@ class HomePage extends StatelessWidget {
               key: const Key('last'),
               name: last!.name,
               detail: 'Play there again',
-              art: Art.device(!isPhone),
+              isPhone: !isPhone,
+              fx: (fx, box) => fx.picked(box),
               onTap: onLast,
               trailing: const Padding(
                 padding: EdgeInsets.only(right: 6),
-                child: Icon(Icons.play_arrow_rounded, size: 32, color: Look.ink),
+                child: Icon(Icons.play_circle_rounded, size: 40, color: Look.play),
               ),
             ),
       children: [
-        const SizedBox(height: 16),
-        Text('Where should\nthe sound play?', style: Look.display),
+        const SizedBox(height: 12),
+        Text('Play or listen?', style: Look.display),
+        const SizedBox(height: 8),
+        Text('Tap Play on one device and Listen on the other.',
+            style: Look.body.copyWith(color: Look.dim)),
         const SizedBox(height: 24),
         if (problem != null) Note(problem!, key: const Key('startup-error')),
         LayoutBuilder(
@@ -111,74 +118,50 @@ class _Choice extends StatelessWidget {
     required this.title,
     required this.detail,
     required this.color,
-    required this.art,
+    required this.icon,
+    required this.fx,
     required this.onTap,
   });
 
   final String title;
   final String detail;
   final Color color;
-  final Art art;
+  final IconData icon;
+  final Fx fx;
   final VoidCallback onTap;
 
-  bool get _wide => art == Art.laptop;
-
   @override
-  Widget build(BuildContext context) => Tilt(
-        builder: (context, lean) => Pressable(
-          onTap: onTap,
-          radius: 24,
-          give: 0.03,
-          child: SizedBox(
-            height: 208,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(24),
-                      gradient: RadialGradient(
-                        center: const Alignment(0.65, -0.3),
-                        radius: 1.3,
-                        colors: [Color.lerp(color, Look.paper, 0.14)!, color,
-                            Color.lerp(color, Look.page, 0.35)!],
-                        stops: const [0, 0.45, 1],
-                      ),
-                      border: Border.all(color: const Color(0x1FFFFFFF)),
-                      boxShadow: const [
-                        BoxShadow(
-                            color: Color(0x73000000),
-                            blurRadius: 30,
-                            offset: Offset(0, 16)),
-                      ],
-                    ),
-                  ),
+  Widget build(BuildContext context) => Pressable(
+        onTap: onTap,
+        radius: 32,
+        fx: fx,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 208),
+          padding: const EdgeInsets.all(24),
+          decoration:
+              BoxDecoration(color: color, borderRadius: BorderRadius.circular(32)),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: Look.display.copyWith(fontSize: 46, color: Look.onAccent)),
+                    const SizedBox(height: 6),
+                    Text(detail, style: Look.body.copyWith(color: Look.onAccent)),
+                  ],
                 ),
-                Positioned(
-                  right: (_wide ? 4 : -6) + lean.dx * -9,
-                  top: (_wide ? -34 : -26) + lean.dy * 9,
-                  child: Floating(
-                    shift: art == Art.phone ? 0.4 : 0,
-                    child: ArtImage(art, size: _wide ? 196 : 212),
-                  ),
-                ),
-                Positioned(
-                  left: 20,
-                  bottom: 18,
-                  right: 130,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title, style: Look.title),
-                      const SizedBox(height: 4),
-                      Text(detail,
-                          style: Look.body.copyWith(color: const Color(0xD9FFFFFF))),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 16),
+              Container(
+                width: 92,
+                height: 92,
+                decoration:
+                    const BoxDecoration(color: Look.onAccent, shape: BoxShape.circle),
+                child: Icon(icon, size: 52, color: color),
+              ),
+            ],
           ),
         ),
       );

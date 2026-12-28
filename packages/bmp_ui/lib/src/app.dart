@@ -12,7 +12,6 @@ import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
 
 import 'effects.dart';
-import 'glass.dart';
 import 'home_page.dart';
 import 'hub_page.dart';
 import 'intro.dart';
@@ -131,7 +130,6 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
             : _Place.home;
     _resumed = _place != _Place.home;
     _ready = true;
-    unawaited(loadGlass());
     unawaited(_findAddress());
   }
 
@@ -261,10 +259,20 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
           platform: app.platform,
           settings: _settings,
         ),
-        transitionsBuilder: (_, a, _, child) => FadeTransition(opacity: a, child: child),
+        transitionsBuilder: (_, a, _, child) => _slide(child, a),
       )).then((_) {
         if (mounted) setState(() {});
       });
+
+  static Widget _slide(Widget child, Animation<double> a) => FadeTransition(
+        opacity: a,
+        child: SlideTransition(
+          position: Tween(begin: const Offset(0, 0.06), end: Offset.zero)
+              .chain(CurveTween(curve: Curves.easeOutBack))
+              .animate(a),
+          child: child,
+        ),
+      );
 
   Widget _page() => switch (_place) {
         _Place.home => HomePage(
@@ -317,6 +325,7 @@ class _ShellState extends State<_Shell> with WidgetsBindingObserver {
       ),
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 240),
+        transitionBuilder: _slide,
         child: _page(),
       ),
     );

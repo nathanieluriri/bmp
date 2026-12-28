@@ -5,12 +5,14 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
 
-import 'art.dart';
 import 'controls.dart';
+import 'effects.dart';
+import 'motion.dart';
 import 'platform.dart';
 import 'settings.dart';
 import 'theme.dart';
@@ -41,6 +43,8 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  bool _details = false;
+
   HubController get hub => widget.hub;
   BmpSettings get settings => widget.settings;
 
@@ -73,15 +77,16 @@ class _SettingsPageState extends State<SettingsPage> {
           final phone = widget.platform.isPhone;
           final trusted = hub.state?.trusted ?? const [];
           return Stage(
-            color: const Color(0xFF3A4143),
-            leading: GlassButton(
+            leading: RoundButton(
               key: const Key('settings-back'),
               icon: Icons.arrow_back_rounded,
               label: 'Back',
+              color: Look.card,
+              fx: (fx, box) => fx.back(box),
               onTap: () => Navigator.of(context).maybePop(),
             ),
             children: [
-              const SizedBox(height: 20),
+              const SizedBox(height: 12),
               Text('Settings', style: Look.display),
               const SizedBox(height: 24),
               _title('If the sound stutters'),
@@ -92,18 +97,18 @@ class _SettingsPageState extends State<SettingsPage> {
                     _preset(ms, name, detail)],
                 ),
               ),
-              _title('While sending'),
+              _title('While this ${phone ? 'phone' : 'PC'} plays elsewhere'),
               Panel(
                 child: SwitchRow(
                   key: const Key('quiet-setting'),
-                  title: phone ? 'Silence this phone' : 'Silence this PC',
-                  subtitle: 'The other device still plays everything.',
+                  title: phone ? 'Mute this phone' : 'Mute this PC',
+                  subtitle: 'Only the other device makes sound.',
                   value: settings.quiet,
                   onChanged: _setQuiet,
                 ),
               ),
               if (!phone) ...[
-                _title('Play through'),
+                _title('Speakers or headphones'),
                 Panel(
                   padding: const EdgeInsets.fromLTRB(18, 6, 8, 6),
                   child: Row(
@@ -118,7 +123,13 @@ class _SettingsPageState extends State<SettingsPage> {
                           style: Look.body,
                           value: hub.preferredDevice,
                           items: _outputs(),
-                          onChanged: hub.busy ? null : (name) => _setDevice(name ?? ''),
+                          onChanged: hub.busy
+                              ? null
+                              : (name) {
+                                  FxLayer.of(context).snap(MediaQuery.sizeOf(context)
+                                      .center(Offset.zero));
+                                  _setDevice(name ?? '');
+                                },
                         ),
                       ),
                       RoundButton(
@@ -126,6 +137,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         icon: Icons.refresh_rounded,
                         label: 'Look for outputs again',
                         size: 44,
+                        fx: (fx, box) => fx.looked(box),
                         onTap: hub.refreshDevices,
                       ),
                     ],
@@ -133,30 +145,61 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ],
               if (trusted.isNotEmpty) ...[
-                _title('Can play here without asking'),
+                _title('Can play here without asking again'),
                 for (final t in trusted) _allowed(t),
                 const SizedBox(height: 14),
               ],
               if (settings.hubs.isNotEmpty) ...[
-                _title('You have played on'),
+                _title('Played on before'),
                 for (final h in settings.hubs)
                   DeviceRow(
                     key: Key('used-${h.address}'),
                     name: h.name,
-                    detail: h.address,
-                    art: Art.device(!phone),
+                    detail: 'Will not need the numbers again',
+                    isPhone: !phone,
                     trailing: _forget(
                         h.name, () => setState(() => settings.forget(h))),
                   ),
                 const SizedBox(height: 14),
               ],
-              _title('Connection details'),
-              Panel(
+              const SizedBox(height: 10),
+              Pressable(
+                key: const Key('details'),
+                give: 0.05,
+                semanticLabel: _details ? 'Hide the numbers' : 'Show the numbers',
+                fx: (fx, box) => fx
+                  ..puff(box.bottomLeft + const Offset(20, 0), size: 8)
+                  ..tap(Rect.fromCenter(
+                      center: box.centerRight - const Offset(14, 0),
+                      width: 30,
+                      height: 30)),
+                onTap: () => setState(() => _details = !_details),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text('Numbers for experts', style: Look.heading)),
+                      SpringValue(
+                        target: _details ? 0.5 : 0,
+                        stiffness: 420,
+                        damping: 16,
+                        builder: (context, turns, child) =>
+                            Transform.rotate(angle: turns * 2 * math.pi, child: child),
+                        child: const Icon(Icons.expand_more_rounded, color: Look.dim),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_details) Arrive(
+                from: const Offset(0, -20),
+                fx: (fx, box) => fx.landed(box),
+                child: Panel(
                 child: Column(
                   key: const Key('stats'),
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final (name, value) in _details())
+                    for (final (name, value) in _numbers())
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),
                         child: Row(
@@ -172,7 +215,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                   ],
                 ),
-              ),
+              )),
             ],
           );
         },
@@ -187,7 +230,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final chosen = hub.bufferMs == ms;
     return Pressable(
       key: Key('buffer-$ms'),
-      give: 0.02,
+      give: 0.05,
+      fx: (fx, box) => fx.chosen(box),
       selected: chosen,
       onTap: hub.busy || chosen ? null : () => _setBuffer(ms),
       child: Padding(
@@ -205,7 +249,14 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
-            if (chosen) const Icon(Icons.check_rounded, color: Look.accent),
+            SpringValue(
+              target: chosen ? 1 : 0,
+              stiffness: 480,
+              damping: 14,
+              builder: (context, x, child) => Transform.scale(
+                  scale: x.clamp(0, 1.4), child: child),
+              child: const Icon(Icons.check_circle_rounded, size: 28, color: Look.accent),
+            ),
           ],
         ),
       ),
@@ -217,6 +268,7 @@ class _SettingsPageState extends State<SettingsPage> {
         icon: Icons.close_rounded,
         label: 'Forget $name',
         size: 44,
+        fx: (fx, box) => fx.gone(box),
         onTap: onTap,
       );
 
@@ -228,7 +280,7 @@ class _SettingsPageState extends State<SettingsPage> {
       key: Key('trusted-$label'),
       name: name,
       detail: 'Allowed',
-      art: Art.phone,
+      isPhone: true,
       trailing: parts == null
           ? const SizedBox()
           : _forget(name, () => hub.forget(parts[2]!)),
@@ -250,7 +302,7 @@ class _SettingsPageState extends State<SettingsPage> {
     ];
   }
 
-  List<(String, String)> _details() {
+  List<(String, String)> _numbers() {
     final s = widget.source.state;
     final h = hub.state;
     if (s != null && s.running) {

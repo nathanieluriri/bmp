@@ -49,14 +49,14 @@ void main() {
     final backend = FakeBmpBackend();
     final phone = FakePhone();
     await mountApp(tester, backend, phone);
-    expect(find.text('On this phone'), findsOneWidget);
+    expect(find.text('Hear another device on this phone'), findsOneWidget);
     await tester.tap(find.byKey(const Key('go-play')));
     await change(tester);
 
     expect(backend.lastHub!.name, 'Pixel 8');
     expect(phone.calls, contains('hubStarted:192.168.1.30'));
-    expect(find.text('192.168.1.30:48090'), findsOneWidget);
-    expect(find.text('Ready to play'), findsOneWidget);
+    expect(find.textContaining('192.168.1.30:48090'), findsOneWidget);
+    expect(find.text('Ready to listen'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('start-stop')));
     await change(tester);
@@ -114,7 +114,7 @@ void main() {
   testWidgets('a PC can send its own sound', (tester) async {
     final backend = FakeBmpBackend();
     await mountApp(tester, backend, BmpPlatform());
-    expect(find.text('On this PC'), findsOneWidget);
+    expect(find.text('Send this PC\'s sound to another device'), findsOneWidget);
     await tester.tap(find.byKey(const Key('go-send')));
     await change(tester);
     await tester.tap(find.byKey(const Key('hub-192.168.1.10:48090')));
@@ -212,7 +212,7 @@ void main() {
       (tester) async {
     await mountApp(tester, FakeBmpBackend(hub: fakeHubState()), FakePhone(),
         intro: true);
-    expect(find.text('Ready to play'), findsOneWidget);
+    expect(find.text('Ready to listen'), findsOneWidget);
     expect(find.byKey(const Key('intro')), findsNothing);
     await close(tester);
   });
@@ -223,7 +223,7 @@ void main() {
     backend.hubStateValue = fakeHubState();
     await tester.pump(const Duration(milliseconds: 500));
     await change(tester);
-    expect(find.text('Ready to play'), findsOneWidget);
+    expect(find.text('Ready to listen'), findsOneWidget);
     await close(tester);
   });
 
@@ -328,9 +328,20 @@ void main() {
     ));
     fx
       ..snap(const Offset(200, 200))
-      ..pop(const Offset(100, 200))
-      ..puff(const Offset(300, 200))
-      ..ticks(const Offset(300, 300));
+      ..puff(const Offset(300, 200));
+    const box = Rect.fromLTWH(100, 100, 200, 80);
+    for (final effect in <void Function(Rect)>[
+      fx.tap, fx.play, fx.listen, fx.resume, fx.pause, fx.stop, fx.chosen, fx.copied,
+      fx.looked, fx.back, fx.open, fx.refused, fx.gone, fx.picked, fx.landed, fx.joined,
+      fx.ask, fx.linked,
+      (box) => fx.skip(box, forward: true),
+      (box) => fx.skip(box, forward: false),
+      (box) => fx.switched(box.center, on: true),
+      (box) => fx.switched(box.center, on: false),
+    ]) {
+      effect(box);
+      await tester.pump(const Duration(milliseconds: 40));
+    }
     expect(fx.active, isTrue);
     await tester.pumpAndSettle(const Duration(milliseconds: 40));
     expect(fx.active, isFalse);

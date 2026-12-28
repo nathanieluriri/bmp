@@ -7,15 +7,19 @@ library;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
-import 'art.dart';
 import 'effects.dart';
-import 'glass.dart';
 import 'motion.dart';
 import 'theme.dart';
+import 'words.dart';
 
-/// Gives way a little under the finger. Works with keyboard and screen readers.
+/// What a control sets off when it is used, given where it is on the screen.
+typedef Fx = void Function(FxController fx, Rect box);
+
+/// Squashes under the finger, springs back, and sets off its effect. Works with
+/// keyboard and screen readers.
 class Pressable extends StatefulWidget {
   const Pressable({
     super.key,
@@ -25,10 +29,14 @@ class Pressable extends StatefulWidget {
     this.toggled,
     this.selected,
     this.radius = Look.radius,
-    this.give = 0.05,
+    this.give = 0.08,
+    this.fx,
   });
 
   final VoidCallback? onTap;
+
+  /// [FxController.tap] if null.
+  final Fx? fx;
   final Widget child;
   final String? semanticLabel;
   final bool? toggled;
@@ -50,9 +58,16 @@ class _PressableState extends State<Pressable> {
     }
   }
 
+  void _use() {
+    final fx = FxLayer.of(context);
+    (widget.fx ?? (fx, box) => fx.tap(box))(fx, context.box);
+    widget.onTap!();
+  }
+
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null;
+    final use = enabled ? _use : null;
     return Semantics(
       button: widget.toggled == null,
       toggled: widget.toggled,
@@ -60,26 +75,27 @@ class _PressableState extends State<Pressable> {
       enabled: enabled,
       label: widget.semanticLabel,
       excludeSemantics: widget.semanticLabel != null,
-      onTap: widget.onTap,
+      onTap: use,
       child: FocusableActionDetector(
         enabled: enabled,
         mouseCursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
         onShowFocusHighlight: (on) => setState(() => _focused = on),
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(
-              onInvoke: (_) => widget.onTap?.call()),
+              onInvoke: (_) => use?.call()),
         },
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: enabled ? (_) => _press(true) : null,
           onTapUp: enabled ? (_) => _press(false) : null,
           onTapCancel: enabled ? () => _press(false) : null,
-          onTap: widget.onTap,
+          onTap: use,
           child: SpringValue(
-            target: _down ? 1 - widget.give : 1,
-            stiffness: 480,
-            damping: 26,
-            builder: (context, s, child) => Transform.scale(scale: s, child: child),
+            target: _down ? 1 : 0,
+            stiffness: 520,
+            damping: 15,
+            builder: (context, x, child) => Transform.scale(
+                scaleX: 1 + widget.give * 0.5 * x, scaleY: 1 - widget.give * x, child: child),
             child: DecoratedBox(
               position: DecorationPosition.foreground,
               decoration: BoxDecoration(
@@ -106,33 +122,38 @@ class PillButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.icon,
-    this.primary = false,
+    this.color,
     this.busy = false,
+    this.fx,
   });
 
   final String label;
   final VoidCallback? onTap;
   final IconData? icon;
-  final bool primary;
+
+  /// Set on the one button of a page that matters most.
+  final Color? color;
   final bool busy;
+  final Fx? fx;
 
   @override
   Widget build(BuildContext context) {
     final enabled = onTap != null && !busy;
     final ink = !enabled
         ? Look.dim
-        : primary
-            ? Look.onPaper
+        : color != null
+            ? Look.onAccent
             : Look.ink;
     return Pressable(
       onTap: enabled ? onTap : null,
-      radius: 24,
+      radius: 28,
+      fx: fx,
       child: Container(
-        constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
-        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+        constraints: const BoxConstraints(minHeight: 56, minWidth: 56),
+        padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 12),
         decoration: BoxDecoration(
-          color: primary && enabled ? Look.paper : const Color(0x24FFFFFF),
-          borderRadius: BorderRadius.circular(24),
+          color: enabled ? color ?? Look.track : Look.raised,
+          borderRadius: BorderRadius.circular(28),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -140,11 +161,11 @@ class PillButton extends StatelessWidget {
           children: [
             if (busy)
               const SizedBox.square(
-                dimension: 16,
-                child: CircularProgressIndicator(strokeWidth: 2.2, color: Look.dim),
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2.4, color: Look.dim),
               )
             else if (icon != null)
-              Icon(icon, size: 20, color: ink),
+              Icon(icon, size: 22, color: ink),
             if (icon != null || busy) const SizedBox(width: 8),
             Flexible(
               child: Text(label,
@@ -159,16 +180,17 @@ class PillButton extends StatelessWidget {
   }
 }
 
-/// [primary] is the white one, of which a card has at most one.
 class RoundButton extends StatelessWidget {
   const RoundButton({
     super.key,
     required this.icon,
     required this.label,
     required this.onTap,
-    this.primary = false,
+    this.color,
     this.active = false,
+    this.busy = false,
     this.size = 48,
+    this.fx,
   });
 
   final IconData icon;
@@ -176,70 +198,166 @@ class RoundButton extends StatelessWidget {
   /// What it does, for screen readers and the tooltip.
   final String label;
   final VoidCallback? onTap;
-  final bool primary;
+
+  /// Filled with this, or with nothing.
+  final Color? color;
   final bool active;
+
+  /// Turns the icon until it is done.
+  final bool busy;
   final double size;
+  final Fx? fx;
 
   @override
-  Widget build(BuildContext context) => Tooltip(
-        message: label,
-        excludeFromSemantics: true,
-        child: Pressable(
-          onTap: onTap,
-          semanticLabel: label,
-          radius: size / 2,
-          give: 0.08,
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: primary ? Look.paper : const Color(0x00000000),
-              boxShadow: primary
-                  ? const [
-                      BoxShadow(
-                          color: Color(0x59000000), blurRadius: 16, offset: Offset(0, 6)),
-                    ]
-                  : null,
-            ),
-            child: Icon(
-              icon,
-              size: size * (primary ? 0.56 : 0.54),
-              color: active ? Look.accent : (primary ? Look.onPaper : Look.ink),
+  Widget build(BuildContext context) {
+    final bright = color != null && color!.computeLuminance() > 0.3;
+    return Tooltip(
+      message: label,
+      excludeFromSemantics: true,
+      child: Pressable(
+        onTap: onTap,
+        semanticLabel: label,
+        radius: size / 2,
+        give: 0.14,
+        fx: fx,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+          child: Turning(
+            turning: busy,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 260),
+              switchInCurve: Curves.easeOutBack,
+              transitionBuilder: (child, a) => ScaleTransition(
+                scale: a,
+                child: RotationTransition(
+                    turns: Tween(begin: -0.25, end: 0.0).animate(a), child: child),
+              ),
+              child: Icon(
+                icon,
+                key: ValueKey(icon),
+                size: size * 0.54,
+                color: active ? Look.accent : (bright ? Look.onAccent : Look.ink),
+              ),
             ),
           ),
         ),
-      );
+      ),
+    );
+  }
 }
 
-class GlassButton extends StatelessWidget {
-  const GlassButton({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.busy = false,
-  });
+/// Turns [child] round and round while [turning], and lets the last turn finish.
+class Turning extends StatefulWidget {
+  const Turning({super.key, required this.turning, required this.child});
 
-  final IconData icon;
-  final String label;
-  final VoidCallback? onTap;
-  final bool busy;
+  final bool turning;
+  final Widget child;
 
   @override
-  Widget build(BuildContext context) => LiquidGlass(
-        radius: 24,
-        tint: const Color(0x4D3A4243),
-        frost: 2,
-        child: busy
-            ? const SizedBox.square(
-                dimension: 48,
-                child: Padding(
-                  padding: EdgeInsets.all(15),
-                  child: CircularProgressIndicator(strokeWidth: 2.2, color: Look.ink),
-                ),
-              )
-            : RoundButton(icon: icon, label: label, onTap: onTap),
+  State<Turning> createState() => _TurningState();
+}
+
+class _TurningState extends State<Turning> with SingleTickerProviderStateMixin {
+  late final _turn =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 800));
+
+  void _aim() {
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _turn.value = 0;
+    } else if (widget.turning) {
+      if (!_turn.isAnimating) _turn.repeat();
+    } else if (_turn.isAnimating) {
+      _turn.forward();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _aim();
+  }
+
+  @override
+  void didUpdateWidget(Turning old) {
+    super.didUpdateWidget(old);
+    _aim();
+  }
+
+  @override
+  void dispose() {
+    _turn.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RotationTransition(turns: _turn, child: widget.child);
+}
+
+/// Springs in from [from] when it first appears, and sets off [fx] as it lands.
+class Arrive extends StatefulWidget {
+  const Arrive({
+    super.key,
+    required this.child,
+    this.fx,
+    this.wait = 0,
+    this.from = const Offset(0, 36),
+  });
+
+  final Widget child;
+  final Fx? fx;
+
+  /// Milliseconds to hold back, so that several arrive one after another.
+  final int wait;
+  final Offset from;
+
+  @override
+  State<Arrive> createState() => _ArriveState();
+}
+
+class _ArriveState extends State<Arrive> with SingleTickerProviderStateMixin {
+  late final _time = AnimationController(
+      vsync: this, duration: Duration(milliseconds: widget.wait + 380));
+  bool _landed = false;
+
+  double get _t => ((_time.value * (widget.wait + 380) - widget.wait) / 380).clamp(0, 1);
+
+  @override
+  void initState() {
+    super.initState();
+    _time.addListener(() {
+      if (!_landed && _t > 0.45) {
+        _landed = true;
+        widget.fx?.call(FxLayer.of(context), context.box);
+      }
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _time.value = 1;
+    } else if (!_time.isAnimating && _time.value == 0) {
+      _time.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _time.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: _time,
+        builder: (context, child) => Transform.translate(
+          offset: widget.from * (1 - easeBack(_t)),
+          child: Opacity(opacity: (_t * 2.5).clamp(0, 1), child: child),
+        ),
+        child: widget.child,
       );
 }
 
@@ -261,6 +379,8 @@ class SwitchRow extends StatelessWidget {
   Widget build(BuildContext context) => Pressable(
         toggled: value,
         give: 0.02,
+        fx: (fx, box) =>
+            fx.switched(Offset(box.right - (value ? 42 : 18), box.center.dy), on: !value),
         onTap: onChanged == null ? null : () => onChanged!(!value),
         child: Row(
           children: [
@@ -280,28 +400,24 @@ class SwitchRow extends StatelessWidget {
             SpringValue(
               target: value ? 1 : 0,
               stiffness: 420,
-              damping: 26,
+              damping: 20,
               builder: (context, x, _) {
                 final on = x.clamp(0.0, 1.0);
                 return Container(
-                  width: 52,
-                  height: 32,
-                  padding: const EdgeInsets.all(3),
+                  width: 60,
+                  height: 36,
+                  padding: const EdgeInsets.all(4),
                   alignment: Alignment(on * 2 - 1, 0),
                   decoration: BoxDecoration(
-                    color: Color.lerp(const Color(0x33FFFFFF), Look.accent, on),
-                    borderRadius: BorderRadius.circular(16),
+                    color: Color.lerp(Look.track, Look.accent, on),
+                    borderRadius: BorderRadius.circular(18),
                   ),
                   child: Container(
-                    width: 26 + (on - (value ? 1 : 0)).abs() * 7,
-                    height: 26,
+                    width: 28 + (x - (value ? 1 : 0)).abs() * 12,
+                    height: 28,
                     decoration: BoxDecoration(
-                      color: Look.paper,
-                      borderRadius: BorderRadius.circular(13),
-                      boxShadow: const [
-                        BoxShadow(
-                            color: Color(0x40000000), blurRadius: 5, offset: Offset(0, 2)),
-                      ],
+                      color: Look.ink,
+                      borderRadius: BorderRadius.circular(14),
                     ),
                   ),
                 );
@@ -312,42 +428,219 @@ class SwitchRow extends StatelessWidget {
       );
 }
 
-class VolumeSlider extends StatelessWidget {
+/// The thumb is a spring that stretches with speed, leaves clouds behind it and
+/// lands with a slash. Material's own slider lies on top, unseen, for touch, keys
+/// and screen readers.
+class VolumeSlider extends StatefulWidget {
   const VolumeSlider({
     super.key,
     required this.value,
     required this.onChanged,
     this.max = 1,
-    this.label,
+    this.color = Look.accent,
   });
 
   final double value;
   final double max;
   final ValueChanged<double>? onChanged;
-  final String? label;
+  final Color color;
 
   @override
-  Widget build(BuildContext context) => SliderTheme(
-        data: SliderThemeData(
-          trackHeight: 4,
-          activeTrackColor: Look.ink,
-          inactiveTrackColor: const Color(0x33FFFFFF),
-          activeTickMarkColor: const Color(0x00000000),
-          inactiveTickMarkColor: const Color(0x00000000),
-          thumbColor: Look.paper,
-          overlayShape: SliderComponentShape.noOverlay,
-          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7, elevation: 2),
-          valueIndicatorColor: Look.raised,
-          valueIndicatorTextStyle: Look.small.copyWith(color: Look.ink),
-        ),
-        child: Slider(
-          value: value.clamp(0, max),
-          max: max,
-          label: label,
-          divisions: (max * 20).round(),
-          onChanged: onChanged,
-          semanticFormatterCallback: (v) => '${(v * 100).round()} percent',
-        ),
+  State<VolumeSlider> createState() => _VolumeSliderState();
+}
+
+class _VolumeSliderState extends State<VolumeSlider> with SingleTickerProviderStateMixin {
+  static const _thumb = 14.0;
+
+  late final _x = Spring(_fraction, stiffness: 420, damping: 30);
+  late final Ticker _ticker = createTicker(_tick);
+  Duration _last = Duration.zero;
+  bool _held = false;
+  double _now = 0, _trail = 0, _word = -9, _settle = 0, _peak = 0;
+
+  double get _fraction => (widget.value / widget.max).clamp(0, 1);
+
+  Offset get _at {
+    final box = context.box;
+    return Offset(box.left + _thumb + _x.x * (box.width - _thumb * 2), box.center.dy);
+  }
+
+  @override
+  void didUpdateWidget(VolumeSlider old) {
+    super.didUpdateWidget(old);
+    _x.to = _fraction;
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _x.jump();
+    } else if (!_x.still) {
+      _wake();
+    }
+  }
+
+  void _wake() {
+    if (!_ticker.isActive) {
+      _last = Duration.zero;
+      _ticker.start();
+    }
+  }
+
+  void _tick(Duration now) {
+    final dt = (now - _last).inMicroseconds / 1e6;
+    _last = now;
+    _now += dt;
+    setState(() => _x.step(dt));
+    final v = _x.velocity;
+    if (_held) {
+      _peak = math.max(_peak * 0.96, v.abs());
+      final behind = v > 0 ? -1.0 : 1.0;
+      if (v.abs() > 0.35 && _now - _trail > 0.045) {
+        _trail = _now;
+        FxLayer.of(context)
+          ..puff(_at + Offset(behind * 14, 4), size: 8, drift: Offset(behind * 22, -8))
+          ..lines(_at + Offset(behind * 14, 0),
+              direction: v > 0 ? math.pi : 0, count: 2, spread: 10, length: 36);
+      }
+      if (v.abs() > 1.5 && _now - _word > 1.1) {
+        _word = _now;
+        FxLayer.of(context).word(zoomWord, _at - const Offset(0, 74), width: 120);
+      }
+    }
+    if (_settle > 0 && _now >= _settle) {
+      _settle = 0;
+      FxLayer.of(context)
+        ..puff(_at + const Offset(-14, 8), size: 7, drift: const Offset(-16, -4))
+        ..puff(_at + const Offset(14, 8), size: 7, drift: const Offset(16, -4))
+        ..wobble(_at)
+        ..wobble(_at, right: false);
+    }
+    if (_x.still && _settle == 0) {
+      _ticker.stop();
+    }
+  }
+
+  void _change(double value) {
+    if (value != widget.value && (value == 0 || value == widget.max)) {
+      FxLayer.of(context)
+        ..shards(_at, count: 5, size: 4, direction: value == 0 ? 0 : math.pi)
+        ..ticks(_at, count: 4);
+    }
+    widget.onChanged!(value);
+  }
+
+  void _grab(double _) {
+    setState(() => _held = true);
+    _peak = 0;
+    FxLayer.of(context).ring(_at, radius: 26, life: 0.35);
+  }
+
+  void _drop(double _) {
+    setState(() => _held = false);
+    final fx = FxLayer.of(context);
+    if (_peak > 0.8 && !fx.calm) {
+      fx
+        ..slash(_at, length: 80)
+        ..burst(_at, radius: 26)
+        ..shards(_at, count: 4, size: 4)
+        ..ticks(_at);
+      _settle = _now + 0.5;
+      _wake();
+    } else {
+      fx.ticks(_at, count: 4, direction: -math.pi / 2, radius: 18);
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        height: 48,
+        child: LayoutBuilder(builder: (context, room) {
+          final v = _x.velocity;
+          final x = _x.x.clamp(0.0, 1.0).toDouble() * (room.maxWidth - _thumb * 2);
+          final double stretch = 1 + math.min(1.5, v.abs() * 0.3);
+          return Stack(
+            clipBehavior: Clip.none,
+            alignment: Alignment.centerLeft,
+            children: [
+              Container(
+                height: 12,
+                margin: const EdgeInsets.symmetric(horizontal: _thumb - 6),
+                decoration: BoxDecoration(
+                    color: Look.track, borderRadius: BorderRadius.circular(6)),
+              ),
+              Container(
+                height: 12,
+                width: x + 12,
+                margin: const EdgeInsets.only(left: _thumb - 6),
+                decoration: BoxDecoration(
+                    color: widget.color, borderRadius: BorderRadius.circular(6)),
+              ),
+              Positioned(
+                left: x,
+                child: Transform(
+                  alignment: v > 0 ? Alignment.centerRight : Alignment.centerLeft,
+                  transform:
+                      Matrix4.diagonal3Values(stretch, 1 / math.sqrt(stretch), 1),
+                  child: Container(
+                    width: _thumb * 2,
+                    height: _thumb * 2,
+                    decoration: const BoxDecoration(
+                        color: Look.ink, shape: BoxShape.circle),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: x + _thumb - 32,
+                top: -34,
+                width: 64,
+                child: ExcludeSemantics(
+                  child: SpringValue(
+                    target: _held ? 1 : 0,
+                    stiffness: 480,
+                    damping: 18,
+                    builder: (context, s, child) => Transform(
+                      alignment: Alignment.bottomCenter,
+                      transform: Matrix4.rotationZ((-v * 0.09).clamp(-0.25, 0.25))
+                        ..scaleByDouble(math.max(0, s), math.max(0, s), 1, 1),
+                      child: child,
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                          color: Look.ink, borderRadius: BorderRadius.circular(12)),
+                      child: Text('${(widget.value * 100).round()}%',
+                          style: Look.small.copyWith(
+                              color: Look.onAccent, fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                ),
+              ),
+              Opacity(
+                opacity: 0,
+                alwaysIncludeSemantics: true,
+                child: SliderTheme(
+                  data: SliderThemeData(
+                    overlayShape: SliderComponentShape.noOverlay,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: _thumb),
+                  ),
+                  child: Slider(
+                    value: widget.value.clamp(0, widget.max),
+                    max: widget.max,
+                    divisions: (widget.max * 20).round(),
+                    onChangeStart: _grab,
+                    onChangeEnd: _drop,
+                    onChanged: widget.onChanged == null ? null : _change,
+                    semanticFormatterCallback: (v) => '${(v * 100).round()} percent',
+                  ),
+                ),
+              ),
+            ],
+          );
+        }),
       );
 }
 
@@ -435,7 +728,7 @@ class _WaveformPainter extends CustomPainter {
   bool shouldRepaint(_WaveformPainter old) => true;
 }
 
-/// A raised surface, lit from above.
+/// A flat surface that groups what belongs together.
 class Panel extends StatelessWidget {
   const Panel({
     super.key,
@@ -452,23 +745,10 @@ class Panel extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.only(bottom: 14),
         child: DecoratedBox(
-          decoration: raised(color),
+          decoration:
+              BoxDecoration(color: color, borderRadius: BorderRadius.circular(24)),
           child: Padding(padding: padding, child: child),
         ),
-      );
-
-  static BoxDecoration raised(Color color, [double radius = 20]) => BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color.lerp(color, Look.paper, 0.05)!, color],
-          stops: const [0, 0.5],
-        ),
-        border: Border.all(color: Look.line),
-        boxShadow: const [
-          BoxShadow(color: Color(0x4D000000), blurRadius: 22, offset: Offset(0, 10)),
-        ],
       );
 }
 
@@ -489,25 +769,22 @@ class SasDigits extends StatelessWidget {
             children: [
               for (final (i, digit) in code.split('').indexed) ...[
                 if (i == 3) const SizedBox(width: 14),
-                SpringValue(
+                Arrive(
                   key: ValueKey('$code-$i'),
-                  from: -i * 0.3,
-                  target: 1,
-                  stiffness: 220,
-                  damping: 22,
-                  builder: (context, y, child) => Transform.translate(
-                    offset: Offset(0, (1 - y.clamp(0.0, 1.2)) * 22),
-                    child: Opacity(opacity: y.clamp(0.0, 1.0), child: child),
-                  ),
+                  wait: 160 + i * 110,
+                  from: const Offset(0, -44),
+                  fx: (fx, box) => i.isEven
+                      ? fx.puff(box.bottomCenter, size: 9, drift: const Offset(0, 10))
+                      : fx.ticks(box.topCenter,
+                          count: 5, direction: -math.pi / 2, radius: 4),
                   child: Container(
                     width: 48,
                     height: 62,
                     margin: const EdgeInsets.symmetric(horizontal: 3),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: const Color(0x24FFFFFF),
+                      color: Look.track,
                       borderRadius: BorderRadius.circular(Look.radius),
-                      border: Border.all(color: Look.line),
                     ),
                     child: Text(digit, style: Look.digits),
                   ),
@@ -521,9 +798,12 @@ class SasDigits extends StatelessWidget {
 
 /// Text that copies itself when tapped.
 class CopyText extends StatefulWidget {
-  const CopyText(this.text, {super.key});
+  const CopyText(this.text, {super.key, this.label = ''});
 
   final String text;
+
+  /// Stands in front of [text] and is not copied.
+  final String label;
 
   @override
   State<CopyText> createState() => _CopyTextState();
@@ -543,15 +823,22 @@ class _CopyTextState extends State<CopyText> {
   @override
   Widget build(BuildContext context) => Pressable(
         onTap: _copy,
+        fx: (fx, box) => fx.copied(box),
         semanticLabel: 'Copy ${widget.text}',
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Flexible(
-              child: Text(widget.text,
+              child: Text.rich(
+                  TextSpan(
+                    text: widget.label.isEmpty ? '' : '${widget.label} ',
+                    children: [
+                      TextSpan(text: widget.text, style: const TextStyle(color: Look.ink)),
+                    ],
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Look.small.copyWith(color: Look.ink)),
+                  style: Look.small),
             ),
             const SizedBox(width: 6),
             Icon(_copied ? Icons.check_rounded : Icons.copy_rounded,
@@ -571,7 +858,12 @@ class Note extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Semantics(
         liveRegion: true,
-        child: Panel(
+        child: Arrive(
+          from: const Offset(-60, 0),
+          fx: (fx, box) => fx
+            ..lines(box.centerLeft, direction: 0, count: 6, spread: 18)
+            ..wobble(box.centerRight - const Offset(16, 0)),
+          child: Panel(
           color: const Color(0xFF3A221C),
           padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
           child: Row(
@@ -589,27 +881,65 @@ class Note extends StatelessWidget {
                     icon: Icons.close_rounded,
                     label: 'Dismiss',
                     size: 40,
+                    fx: (fx, box) => fx.gone(box),
                     onTap: onDismiss),
             ],
           ),
+        )),
+      );
+}
+
+/// What to do, one thing at a time.
+class Steps extends StatelessWidget {
+  const Steps(this.steps, {super.key});
+
+  final List<String> steps;
+
+  @override
+  Widget build(BuildContext context) => Panel(
+        child: Column(
+          children: [
+            for (final (i, step) in steps.indexed)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      alignment: Alignment.center,
+                      decoration:
+                          const BoxDecoration(color: Look.track, shape: BoxShape.circle),
+                      child: Text('${i + 1}', style: Look.heading),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(child: Text(step, style: Look.body)),
+                  ],
+                ),
+              ),
+          ],
         ),
       );
 }
 
-/// The coloured square that stands for a device, like the cover of a record.
+IconData deviceIcon({required bool isPhone}) =>
+    isPhone ? Icons.smartphone_rounded : Icons.laptop_rounded;
+
+/// The square that stands for a device. The same one always has the same colour.
 class DeviceTile extends StatelessWidget {
-  const DeviceTile(this.name, {super.key, required this.art, this.size = 52});
+  const DeviceTile(this.name, {super.key, required this.isPhone, this.size = 52});
 
   final String name;
-  final Art art;
+  final bool isPhone;
   final double size;
 
   @override
   Widget build(BuildContext context) => Container(
         width: size,
         height: size,
-        decoration: Panel.raised(Look.of(name), size * 0.22),
-        child: ArtImage(art, size: size),
+        decoration: BoxDecoration(
+            color: Look.of(name), borderRadius: BorderRadius.circular(size * 0.3)),
+        child: Icon(deviceIcon(isPhone: isPhone), size: size * 0.54, color: Look.ink),
       );
 }
 
@@ -618,26 +948,29 @@ class DeviceRow extends StatelessWidget {
     super.key,
     required this.name,
     required this.detail,
-    this.art = Art.laptop,
+    this.isPhone = false,
     this.onTap,
+    this.fx,
     this.trailing = const Icon(Icons.chevron_right_rounded, color: Look.dim),
   });
 
   final String name;
   final String detail;
-  final Art art;
+  final bool isPhone;
   final VoidCallback? onTap;
+  final Fx? fx;
   final Widget trailing;
 
   @override
   Widget build(BuildContext context) => Pressable(
         onTap: onTap,
-        give: 0.02,
+        give: 0.05,
+        fx: fx,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Row(
             children: [
-              DeviceTile(name, art: art),
+              DeviceTile(name, isPhone: isPhone),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -658,24 +991,26 @@ class DeviceRow extends StatelessWidget {
       );
 }
 
-/// A page: the wash of colour, what scrolls, and the glass that floats over it.
+/// A page: a bar at the top, what scrolls, and a dock at the bottom.
 class Stage extends StatelessWidget {
   const Stage({
     super.key,
-    required this.color,
     required this.children,
     this.leading,
     this.actions = const [],
     this.dock,
+    this.dockSurface = true,
     this.width = 620,
     this.align,
   });
 
-  final Color color;
   final List<Widget> children;
   final Widget? leading;
   final List<Widget> actions;
   final Widget? dock;
+
+  /// Off when the dock is a single button.
+  final bool dockSurface;
   final double width;
 
   /// Where short content sits when it does not fill the page. At the top if null.
@@ -683,8 +1018,6 @@ class Stage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        extendBody: true,
-        extendBodyBehindAppBar: true,
         appBar: PreferredSize(
           preferredSize: const Size.fromHeight(68),
           child: SafeArea(
@@ -710,51 +1043,31 @@ class Stage extends StatelessWidget {
                     heightFactor: 1,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 560),
-                      child: LiquidGlass(
-                        radius: 30,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                            color: dockSurface ? Look.card : null,
+                            borderRadius: BorderRadius.circular(30)),
                         child: Padding(padding: const EdgeInsets.all(12), child: dock),
                       ),
                     ),
                   ),
                 ),
               ),
-        body: Stack(
-          children: [
-            Positioned.fill(child: Wash(color)),
-            Builder(builder: (context) {
-              final room = MediaQuery.paddingOf(context);
-              return LayoutBuilder(builder: (context, box) {
-                final side = math.max(20.0, (box.maxWidth - width) / 2);
-                final inset =
-                    EdgeInsets.fromLTRB(side, room.top + 8, side, room.bottom + 24);
-                return SingleChildScrollView(
-                  padding: inset,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                        minHeight: math.max(0, box.maxHeight - inset.vertical)),
-                    child: Column(
-                      mainAxisAlignment: align ?? MainAxisAlignment.start,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: children,
-                    ),
-                  ),
-                );
-              });
-            }),
-          ],
-        ),
-      );
-}
-
-/// Gives [builder] the effects, and where its own middle is once it is laid out.
-class FromHere extends StatelessWidget {
-  const FromHere({super.key, required this.builder});
-
-  final Widget Function(BuildContext context, FxController fx, Offset Function() at)
-      builder;
-
-  @override
-  Widget build(BuildContext context) => Builder(
-        builder: (context) => builder(context, FxLayer.of(context), context.anchor),
+        body: LayoutBuilder(builder: (context, box) {
+          final side = math.max(20.0, (box.maxWidth - width) / 2);
+          final inset = EdgeInsets.fromLTRB(side, 8, side, 24);
+          return SingleChildScrollView(
+            padding: inset,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  minHeight: math.max(0, box.maxHeight - inset.vertical)),
+              child: Column(
+                mainAxisAlignment: align ?? MainAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              ),
+            ),
+          );
+        }),
       );
 }

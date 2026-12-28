@@ -1,12 +1,14 @@
 // The in-SDK Material library is deliberate, see AGENTS.md.
 // ignore_for_file: deprecated_member_use
 
-/// The receiving side: this device plays what others send.
+/// Listen: this device plays what others send.
 ///
 /// Every value comes from one [HubStateDto] snapshot and every control is a single
 /// call into the bridge, so the screen shows what the engine is doing rather than
 /// what the UI last assumed.
 library;
+
+import 'dart:math' as math;
 
 import 'package:bmp_bridge/bmp_bridge.dart';
 import 'package:flutter/material.dart';
@@ -14,7 +16,6 @@ import 'package:flutter/material.dart';
 import 'art.dart';
 import 'controls.dart';
 import 'effects.dart';
-import 'glass.dart';
 import 'theme.dart';
 
 class HubPage extends StatelessWidget {
@@ -62,45 +63,50 @@ class HubPage extends StatelessWidget {
 
   String get _here => isPhone ? 'this phone' : 'this PC';
 
-  Widget _settingsButton() => GlassButton(
+  Widget _settingsButton() => RoundButton(
         key: const Key('settings'),
         icon: Icons.settings_rounded,
         label: 'Settings',
+        color: Look.card,
+        fx: (fx, box) => fx.open(box),
         onTap: onSettings,
       );
 
+  Widget _picture(SoundPathMode mode) =>
+      SoundPath(to: deviceIcon(isPhone: isPhone), mode: mode);
+
   Widget _stopped() => Stage(
-        color: Look.ember,
         align: MainAxisAlignment.center,
         leading: onBack == null
             ? null
-            : GlassButton(
+            : RoundButton(
                 key: const Key('back'),
                 icon: Icons.arrow_back_rounded,
                 label: 'Back',
+                color: Look.card,
+                fx: (fx, box) => fx.back(box),
                 onTap: onBack,
               ),
         actions: [_settingsButton()],
         children: [
-          Center(
-            child: Floating(
-                moving: hub.busy, child: ArtImage(Art.device(isPhone), size: 280)),
-          ),
-          Text('Play on $_here', textAlign: TextAlign.center, style: Look.display),
+          _picture(SoundPathMode.calling),
+          const SizedBox(height: 16),
+          Text('Listen on $_here', textAlign: TextAlign.center, style: Look.display),
           const SizedBox(height: 10),
           if (hub.error case final error?)
             Note(error, key: const Key('hub-error'))
           else
-            Text('Other devices on your Wi-Fi can then send their sound here.',
+            Text(hub.busy ? 'Getting ready' : 'Your other device\'s sound comes out here.',
                 textAlign: TextAlign.center,
                 style: Look.body.copyWith(color: Look.dim)),
           const SizedBox(height: 24),
           Center(
             child: PillButton(
               key: const Key('start-stop'),
-              label: 'Start',
-              primary: true,
+              label: hub.error == null ? 'Listen' : 'Try again',
+              color: Look.listen,
               busy: hub.busy,
+              fx: (fx, box) => fx.listen(box),
               onTap: () => (onStart ?? hub.start)(),
             ),
           ),
@@ -112,68 +118,48 @@ class HubPage extends StatelessWidget {
     final playing = hub.peers.where(_sounding).toList();
     final joined = hub.peers.where((p) => p.accepted).toList();
     return Stage(
-      color: joined.isEmpty
-          ? Look.ember
-          : Look.of((playing.isEmpty ? joined : playing).first.name),
-      width: joined.length > 1 ? 920 : 620,
+      width: joined.length > 1 ? 920 : 560,
       align: hub.peers.isEmpty ? MainAxisAlignment.center : null,
       actions: [_settingsButton()],
-      dock: Row(
-        children: [
-          DeviceTile('', art: Art.device(isPhone), size: 48),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('${_here[0].toUpperCase()}${_here.substring(1)}',
-                    style: Look.heading),
-                const SizedBox(height: 2),
-                localIp.isEmpty
-                    ? Text('Not on Wi-Fi yet',
-                        key: const Key('listen-address'),
-                        style: Look.small.copyWith(color: Look.warn))
-                    : CopyText('$localIp:${state.port}',
-                        key: const Key('listen-address')),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          FromHere(
-            builder: (context, fx, at) => PillButton(
-              key: const Key('start-stop'),
-              label: 'Stop',
-              busy: hub.busy,
-              onTap: () async {
-                fx.puff(at());
-                await hub.stop();
-                if (!hub.running) onBack?.call();
-              },
-            ),
-          ),
-        ],
+      dockSurface: false,
+      dock: SizedBox(
+        width: double.infinity,
+        child: PillButton(
+          key: const Key('start-stop'),
+          label: 'Stop listening',
+          icon: Icons.stop_rounded,
+          busy: hub.busy,
+          fx: (fx, box) => fx.stop(box),
+          onTap: () async {
+            await hub.stop();
+            if (!hub.running) onBack?.call();
+          },
+        ),
       ),
       children: [
         if (!state.hasBackend)
           Note(isPhone
-              ? 'Nothing to play through. Turn the volume up or connect headphones.'
-              : 'Nothing to play through. Connect speakers or headphones, then pick '
+              ? 'No way to make sound. Turn the volume up or connect headphones.'
+              : 'No speakers found. Connect speakers or headphones, then pick '
                   'them in Settings.',
               key: const Key('no-output')),
         if (hub.error case final error?) Note(error, key: const Key('hub-error')),
         if (state.outdated > BigInt.zero)
           const Note('A device with an older BMP tried to connect. Update it to use it.'),
         if (hub.peers.isEmpty)
-          _Waiting(isPhone: isPhone, here: hub.name)
+          _Waiting(
+            here: hub.name,
+            address: localIp.isEmpty ? '' : '$localIp:${state.port}',
+            picture: _picture(SoundPathMode.calling),
+          )
         else ...[
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           Text(playing.isEmpty ? 'Connected' : 'Playing now', style: Look.display),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Text(
             playing.isEmpty
-                ? 'Play something on the other device.'
-                : 'Through ${state.engine.device}',
+                ? 'Now play a song on the other device.'
+                : 'Coming out of ${state.engine.device}',
             key: const Key('hint'),
             style: Look.body.copyWith(color: Look.dim),
           ),
@@ -188,7 +174,10 @@ class HubPage extends StatelessWidget {
                     SizedBox(
                       key: ValueKey('row-${p.deviceId}'),
                       width: two ? (box.maxWidth - 16) / 2 : box.maxWidth,
-                      child: _PeerCard(hub: hub, peer: p),
+                      child: Arrive(
+                        fx: (fx, box) => fx.joined(box),
+                        child: _PeerCard(hub: hub, peer: p),
+                      ),
                     ),
               ],
             );
@@ -213,49 +202,35 @@ String _status(PeerDto p) => switch (peerStatus(p)) {
     };
 
 class _Waiting extends StatelessWidget {
-  const _Waiting({required this.isPhone, required this.here});
+  const _Waiting({required this.here, required this.address, required this.picture});
 
-  final bool isPhone;
   final String here;
+  final String address;
+  final Widget picture;
 
   @override
   Widget build(BuildContext context) => Column(
         key: const Key('empty'),
         children: [
-          Floating(child: ArtImage(Art.device(isPhone), size: 280)),
-          Text('Ready to play', textAlign: TextAlign.center, style: Look.display),
-          const SizedBox(height: 10),
-          Text(
-            'On the other device, open BMP, choose "On another device" and pick',
+          picture,
+          const SizedBox(height: 8),
+          Text('Ready to listen', textAlign: TextAlign.center, style: Look.display),
+          const SizedBox(height: 24),
+          Steps(
+            [
+              'Open BMP on your other device',
+              'Tap Play',
+              'Tap "$here"',
+            ],
             key: const Key('hint'),
-            textAlign: TextAlign.center,
-            style: Look.body.copyWith(color: Look.dim),
           ),
-          const SizedBox(height: 14),
-          Center(
-            child: Container(
-              key: const Key('this-name'),
-              padding: const EdgeInsets.fromLTRB(10, 8, 16, 8),
-              decoration: BoxDecoration(
-                color: const Color(0x14FFFFFF),
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(color: const Color(0x29FFFFFF)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DeviceTile('', art: Art.device(isPhone), size: 28),
-                  const SizedBox(width: 10),
-                  Flexible(
-                    child: Text(here,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Look.heading),
-                  ),
-                ],
-              ),
-            ),
-          ),
+          const SizedBox(height: 6),
+          if (address.isEmpty)
+            Text('Connect to Wi-Fi first.',
+                key: const Key('listen-address'),
+                style: Look.small.copyWith(color: Look.warn))
+          else
+            CopyText(address, label: 'Not showing up? Type', key: const Key('listen-address')),
         ],
       );
 }
@@ -269,34 +244,33 @@ class _Ask extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ColoredBox(
-        color: const Color(0x8C000000),
+        color: const Color(0xCC000000),
         child: SafeArea(
           child: Center(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 440),
-                child: LiquidGlass(
-                  key: Key('pending-${peer.deviceId}'),
-                  radius: 34,
-                  frost: 15,
-                  tint: const Color(0x99282E2F),
+                child: Arrive(
+                  from: const Offset(0, 90),
+                  fx: (fx, box) => fx.ask(box),
                   child: Material(
-                    type: MaterialType.transparency,
+                    key: Key('pending-${peer.deviceId}'),
+                    color: Look.raised,
+                    borderRadius: BorderRadius.circular(32),
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(22, 26, 22, 22),
+                      padding: const EdgeInsets.fromLTRB(22, 30, 22, 22),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const ArtImage(Art.rings, size: 92),
-                          const SizedBox(height: 10),
-                          Text('Let ${peer.name} play here?',
+                          DeviceTile(peer.name, isPhone: peer.platform != 'windows', size: 76),
+                          const SizedBox(height: 16),
+                          Text('${peer.name} wants to play here',
                               textAlign: TextAlign.center, style: Look.title),
                           const SizedBox(height: 8),
-                          Text('Allow it only if its screen shows the same numbers.',
+                          Text('Does it show the same numbers?',
                               textAlign: TextAlign.center,
-                              style: Look.body
-                                  .copyWith(color: const Color(0xD9FFFFFF))),
+                              style: Look.body.copyWith(color: Look.dim)),
                           const SizedBox(height: 20),
                           SasDigits(peer.sas, key: Key('sas-${peer.deviceId}')),
                           const SizedBox(height: 24),
@@ -305,7 +279,8 @@ class _Ask extends StatelessWidget {
                               Expanded(
                                 child: PillButton(
                                   key: Key('deny-${peer.deviceId}'),
-                                  label: 'Don\'t allow',
+                                  label: 'No',
+                                  fx: (fx, box) => fx.refused(box),
                                   onTap: () => hub.deny(peer.deviceId),
                                 ),
                               ),
@@ -314,13 +289,10 @@ class _Ask extends StatelessWidget {
                                 child: PillButton(
                                   key: Key('allow-${peer.deviceId}'),
                                   label: 'Allow',
-                                  primary: true,
-                                  onTap: () {
-                                    final size = MediaQuery.sizeOf(context);
-                                    FxLayer.of(context).snap(
-                                        Offset(size.width / 2, size.height * 0.42));
-                                    hub.approve(peer.deviceId);
-                                  },
+                                  color: Look.listen,
+                                  fx: (fx, box) => fx.snap(
+                                      box.topCenter - const Offset(0, 90)),
+                                  onTap: () => hub.approve(peer.deviceId),
                                 ),
                               ),
                             ],
@@ -351,7 +323,7 @@ class _PeerCard extends StatelessWidget {
     final link = linkQuality(peer);
     final header = Row(
       children: [
-        DeviceTile(peer.name, art: Art.device(peer.platform != 'windows'), size: 56),
+        DeviceTile(peer.name, isPhone: peer.platform != 'windows', size: 56),
         const SizedBox(width: 14),
         Expanded(
           child: Column(
@@ -376,7 +348,13 @@ class _PeerCard extends StatelessWidget {
             key: Key('menu-$id'),
             tooltip: 'More',
             icon: const Icon(Icons.more_vert_rounded, color: Look.dim),
-            onSelected: (v) => v == 'kick' ? hub.kick(id) : hub.forget(id),
+            onOpened: () => FxLayer.of(context).ticks(
+                context.box.topRight + const Offset(-34, 44),
+                count: 5, radius: 14, direction: math.pi * 0.75),
+            onSelected: (v) {
+              FxLayer.of(context).gone(context.box);
+              v == 'kick' ? hub.kick(id) : hub.forget(id);
+            },
             itemBuilder: (context) => const [
               PopupMenuItem(value: 'kick', child: Text('Disconnect')),
               PopupMenuItem(value: 'forget', child: Text('Forget this device')),
@@ -395,7 +373,7 @@ class _PeerCard extends StatelessWidget {
           const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.only(right: 8),
-            child: Waveform(level: sounding ? peer.level : 0, height: 36),
+            child: Waveform(level: sounding ? peer.level : 0, height: 40, color: Look.listen),
           ),
           const SizedBox(height: 8),
           Row(
@@ -405,34 +383,32 @@ class _PeerCard extends StatelessWidget {
                 key: Key('previous-$id'),
                 icon: Icons.skip_previous_rounded,
                 label: 'Previous track on ${peer.name}',
-                size: 56,
+                size: 60,
+                fx: (fx, box) => fx.skip(box, forward: false),
                 onTap: () => hub.skip(id, forward: false),
               ),
               const SizedBox(width: 16),
-              FromHere(
-                builder: (context, fx, at) => RoundButton(
-                  key: Key('hold-$id'),
-                  icon: peer.held ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                  label: peer.held ? 'Resume ${peer.name}' : 'Pause ${peer.name}',
-                  primary: true,
-                  size: 60,
-                  onTap: () {
-                    peer.held ? fx.shards(at(), count: 5) : fx.puff(at());
-                    hub.setHeld(id, !peer.held);
-                  },
-                ),
+              RoundButton(
+                key: Key('hold-$id'),
+                icon: peer.held ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                label: peer.held ? 'Resume ${peer.name}' : 'Pause ${peer.name}',
+                color: Look.listen,
+                size: 72,
+                fx: (fx, box) => peer.held ? fx.resume(box) : fx.pause(box),
+                onTap: () => hub.setHeld(id, !peer.held),
               ),
               const SizedBox(width: 16),
               RoundButton(
                 key: Key('next-$id'),
                 icon: Icons.skip_next_rounded,
                 label: 'Next track on ${peer.name}',
-                size: 56,
+                size: 60,
+                fx: (fx, box) => fx.skip(box, forward: true),
                 onTap: () => hub.skip(id, forward: true),
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 10),
           Row(
             children: [
               RoundButton(
@@ -441,7 +417,8 @@ class _PeerCard extends StatelessWidget {
                     peer.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
                 label: peer.muted ? 'Unmute ${peer.name}' : 'Mute ${peer.name}',
                 active: peer.muted,
-                size: 42,
+                size: 44,
+                fx: (fx, box) => peer.muted ? fx.resume(box) : fx.pause(box),
                 onTap: () => hub.setMuted(id, !peer.muted),
               ),
               Expanded(
@@ -449,16 +426,11 @@ class _PeerCard extends StatelessWidget {
                   key: Key('gain-$id'),
                   value: clampGain(peer.gain),
                   max: 2,
-                  label: '${(peer.gain * 100).round()}%',
+                  color: Look.listen,
                   onChanged: (v) => hub.setGain(id, v),
                 ),
               ),
-              SizedBox(
-                width: 46,
-                child: Text('${(peer.gain * 100).round()}%',
-                    textAlign: TextAlign.end, style: Look.small),
-              ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 4),
             ],
           ),
         ],

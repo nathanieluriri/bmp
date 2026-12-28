@@ -5,14 +5,13 @@ the Bluetooth headphones already paired to a Windows PC, without touching the PC
 audio. It works the other way around too: **either app can send, and either can be the
 server**, phone to phone and PC to PC included.
 
-The first screen asks **Where should the sound play?**
+The first screen asks **Play or listen?** Tap Play on one device and Listen on the other.
 
-- **On this phone** / **On this PC** makes the device a hub. It plays whatever paired
-  devices send, several at once if you like, each with its own volume, mute, pause and
-  track buttons.
-- **On another device** finds hubs on the network, pairs with a six digit code, and
-  sends what the device is playing. Nothing else leaves your network, and no account
-  is involved.
+- **Play** finds the devices that are listening, pairs with a six digit code, and sends
+  what this device is playing. Nothing else leaves your network, and no account is
+  involved.
+- **Listen** makes the device a hub. It plays whatever paired devices send, several at
+  once if you like, each with its own volume, mute, pause and track buttons.
 
 The last device you played on stays one tap away at the bottom of that screen. Buffer,
 output and connection details live on their own Settings page.
@@ -88,13 +87,12 @@ packages/bmp_bridge/           Dart package wrapping the generated bindings
 packages/bmp_ui/               the whole UI, shared by both apps
   lib/src/app.dart             shell: intro, home, play here / send; one device is never both
   lib/src/intro.dart           animated splash that picks up from Android 12's own
-  lib/src/home_page.dart       "Where should the sound play?" and the last device
+  lib/src/home_page.dart       "Play or listen?" and the last device
   lib/src/hub_page.dart        ready, pairing request, per-device controls
   lib/src/source_page.dart     choose a device, compare the numbers, sending
   lib/src/settings_page.dart   delay, output, trusted devices, connection details
-  lib/src/theme.dart           colours (dark page, one wash of colour per device) and Figtree
-  lib/src/glass.dart           floating glass; shaders/liquid_glass.frag refracts, else a blur
-  lib/src/art.dart             the 3D renders in assets/art/ and how they float and tilt
+  lib/src/theme.dart           flat colours (teal plays, yellow listens) and Figtree
+  lib/src/art.dart             the logo, and the drawing of sound going from one device to another
   lib/src/{controls,effects,motion}.dart   controls, Sakuga VFX effects, springs
 apps/desktop/                  Windows shell
   windows/CMakeLists.txt       builds cargo + copies bmp_bridge.dll next to the exe

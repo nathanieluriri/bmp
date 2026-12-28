@@ -9,7 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('opens on the question, and the glass and the pictures are packed', (tester) async {
+  testWidgets('opens on the question, and the pictures are packed', (tester) async {
     await tester.pumpWidget(BmpApp(
       backend: FakeBmpBackend(),
       platform: BmpPlatform(),
@@ -22,10 +22,9 @@ void main() {
     expect(find.byKey(const Key('go-play')), findsOneWidget);
     await tester.runAsync(() async {
       for (final asset in [
-        'shaders/liquid_glass.frag',
         'assets/art/turn.webp',
         'assets/art/turn_still.webp',
-        for (final a in Art.values) a.asset,
+        'assets/art/rings.webp',
       ]) {
         final data = await rootBundle.load('packages/bmp_ui/$asset');
         expect(data.lengthInBytes, greaterThan(0), reason: asset);

@@ -131,7 +131,8 @@ void main() {
       (tester) async {
     await mount(tester, before: (h) => h.backend.hubs = []);
     expect(find.byKey(const Key('nothing-found')), findsOneWidget);
-    expect(find.byKey(const Key('address')), findsOneWidget);
+    expect(find.text('Tap Listen'), findsOneWidget);
+    expect(find.byKey(const Key('type-address')), findsOneWidget);
   });
 
   testWidgets('one tap asks for consent, connects, and shows the code',
@@ -220,7 +221,7 @@ void main() {
   testWidgets('the sending controls say what they do, and the Wi-Fi is rated',
       (tester) async {
     await mount(tester, state: fakeSourceState());
-    for (final word in ['Stop', 'Pause', 'Also here']) {
+    for (final word in ['Stop', 'Pause', 'Mute here']) {
       expect(find.text(word), findsOneWidget, reason: word);
     }
     expect(find.text('Good Wi-Fi'), findsOneWidget);
@@ -247,7 +248,7 @@ void main() {
   testWidgets('a PC can be silenced, and says so only once it is', (tester) async {
     final h = await mount(tester,
         platform: FakePc(), state: fakeSourceState(silentHere: false));
-    expect(find.byTooltip('Silence this PC while sending'), findsOneWidget);
+    expect(find.byTooltip('Mute this PC'), findsOneWidget);
     await tester.tap(find.byKey(const Key('quiet')));
     await settle(tester);
     expect(h.phone.calls, contains('quiet:true'));
@@ -256,7 +257,7 @@ void main() {
     h.backend.sourceStateValue = fakeSourceState(silentHere: true);
     h.source.refresh();
     await settle(tester);
-    expect(find.textContaining('This PC is silent'), findsOneWidget);
+    expect(find.textContaining('This PC is muted'), findsOneWidget);
   });
 
   testWidgets('a PC that cannot be silenced says why, and can be asked again',
@@ -266,7 +267,7 @@ void main() {
         state: fakeSourceState(quietRefused: true),
         before: (h) => h.settings.quiet = true);
     expect(find.byKey(const Key('quiet-refused')), findsOneWidget);
-    expect(find.text('Also here'), findsOneWidget);
+    expect(find.text('Mute here'), findsOneWidget);
     await tester.tap(find.byKey(const Key('quiet')));
     await settle(tester);
     expect(h.phone.calls, ['quiet:true']);
