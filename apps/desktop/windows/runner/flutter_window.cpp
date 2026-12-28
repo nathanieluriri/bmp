@@ -155,6 +155,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
+    case WM_ENDSESSION:
+      if (wparam) {
+        // Flutter only hears of WM_CLOSE. A mute would outlast the restart.
+        if (HMODULE bridge = GetModuleHandleW(L"bmp_bridge.dll")) {
+          if (FARPROC ends = GetProcAddress(bridge, "bmp_session_ends")) {
+            reinterpret_cast<void (*)()>(ends)();
+          }
+        }
+      }
+      return 0;
     case kTrayMessage:
       // Clicking the notification or the icon brings BMP forward, where the
       // request is waiting with its numbers and the Allow button.

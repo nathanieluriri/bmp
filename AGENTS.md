@@ -95,8 +95,8 @@ verified against and the oldest that satisfies `sdk: ^3.14.2`.
 ## 4. The gates and the numbers they are expected to produce
 
 ```sh
-cargo test --workspace                 # 230 passed / 0 failed
-                                       # bmp-common 26+33, bmp-audio-engine 79+25,
+cargo test --workspace                 # 234 passed / 0 failed
+                                       # bmp-common 26+33, bmp-audio-engine 83+25,
                                        # bmp-networking 36+19+10, bmp-bridge 1, bmp-cli 1
 cargo build --release -p bmp-cli       # warning-free
 (cd packages/bmp_bridge && flutter test)   # 50
@@ -208,7 +208,8 @@ is `sha256(key||"bmp-sas"||transcript) mod 1e6`.
    the taskbar button; clicking it must bring the request forward.
    Then tap **Mute here** on the PC: its speakers must go silent while the phone keeps
    playing, and come back after Stop and after closing the window. If the PC says it
-   stays on instead, note the sound card: its driver mutes the capture too.
+   cannot go quiet, note the sound card and the Windows version. The `Silence this PC`
+   job of the windows workflow checks the same on a virtual sound card, on demand.
    On Android 16, sending must show a "Sharing" chip in the status bar.
 8. If nothing is audible, run `bmp-cli.exe hub --record %TEMP%\hub.wav --seconds 20`
    and keep the file.

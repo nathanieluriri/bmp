@@ -474,8 +474,8 @@ class _SourcePageState extends State<SourcePage> {
             _Signal(sendQuality(s), key: const Key('signal')),
             if (s.quietRefused)
               _small(
-                  'Muting this PC would silence the other device too. '
-                  'Try a plug in its headphone jack.',
+                  'This PC cannot go quiet by itself. Install the free VB-CABLE, '
+                  'then choose "CABLE Input" as the speaker in Windows.',
                   key: const Key('quiet-refused'),
                   color: Look.warn)
             else if (quiet && (widget.platform.isPhone || s.silentHere))

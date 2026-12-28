@@ -885,6 +885,9 @@ pub(crate) fn end_hub() {
 /// Poll the hub screen. Never blocks, never fails.
 #[frb(sync)]
 pub fn hub_state() -> HubStateDto {
+    // The first thing the app asks for, so a mute left by a crash ends here.
+    static LAUNCH: std::sync::Once = std::sync::Once::new();
+    LAUNCH.call_once(bmp_audio_engine::quiet::give_back);
     match hub_slot().lock() {
         Ok(g) => match g.as_ref() {
             Some(hr) => snapshot(hr),
@@ -1245,6 +1248,13 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
         let started = Loopback::start(Box::new(move |pcm| feed.push(pcm)), move || {
             if let Some(c) = keys.take_media() {
                 native::press_media_key(c, !keys.state().idle);
+            }
+            if keys.stopped() {
+                bmp_audio_engine::Link::Ended
+            } else if keys.state().state == bmp_networking::SenderState::Live {
+                bmp_audio_engine::Link::Live
+            } else {
+                bmp_audio_engine::Link::Away
             }
         });
         match started {

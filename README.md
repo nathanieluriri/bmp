@@ -58,7 +58,8 @@ rust/
     source.rs                  one sender's playout: adaptive target, drift, hold, fades
     jitter.rs                  reorder window, holes, resync, drop policy
     loopback.rs                what this PC is playing, for a PC that sends
-    quiet.rs                   silence this PC meanwhile, if its driver allows it
+    process_tap.rs             the same without going through the sound driver (Windows)
+    quiet.rs                   silence this PC meanwhile
     resample.rs                linear + band-limited ratio conversion to 48 kHz
     sink.rs                    CPAL/WASAPI, null/offline, and HostSink for Android
     devices.rs                 enumerate outputs, human-readable names
@@ -132,7 +133,7 @@ hand-rolled mDNS, `clap` 4.
 
 ```sh
 cargo build --workspace
-cargo test  --workspace          # 230 unit + integration tests
+cargo test  --workspace          # 234 unit + integration tests
 cargo build --release -p bmp-cli
 ```
 
@@ -300,8 +301,10 @@ skips consent for load testing only.
 
 - Both devices must run protocol 2. An older app is recognised and told to update.
 - The PC sender captures everything the PC plays; it cannot pick one application.
-- A sending PC can silence its own speakers, except where the sound driver would mute
-  the capture as well. BMP hears that, turns the speakers back on and says so.
+- A sending PC can silence its own speakers. BMP captures the programs instead of the
+  output for that, because some sound drivers mute their loopback with the speakers.
+  That needs Windows 10 2004. Where the capture goes silent all the same, BMP hears it,
+  turns the speakers back on and says what to install.
 - Android apps can opt out of being captured (some streaming services do). They send
   silence, and BMP cannot change that.
 - A phone plays through whatever output Android has selected; BMP offers no picker there.

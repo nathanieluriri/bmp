@@ -13,6 +13,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
+  // A second BMP could not listen on the same port, and would take the first one's
+  // mute for a leftover.
+  ::CreateMutexW(nullptr, FALSE, L"Local\\bmp-desktop");
+  if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (HWND first = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"BMP")) {
+      ::ShowWindow(first, ::IsIconic(first) ? SW_RESTORE : SW_SHOW);
+      ::SetForegroundWindow(first);
+    }
+    return EXIT_SUCCESS;
+  }
+
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
