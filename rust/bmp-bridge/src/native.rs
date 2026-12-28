@@ -84,6 +84,14 @@ pub(crate) fn press_media_key(command: MediaCommand, playing: bool) {
     log::debug!("bmp: media key {vk:#x} has nowhere to go on this platform");
 }
 
+/// The Windows runner calls this when the session ends: nothing of BMP gets to clean
+/// up after that.
+#[cfg(windows)]
+#[no_mangle]
+pub extern "C" fn bmp_session_ends() {
+    bmp_audio_engine::quiet::give_back_now();
+}
+
 /// Entry points for `local.bmp.bmp_mobile.Native`.
 #[cfg(target_os = "android")]
 mod jni {

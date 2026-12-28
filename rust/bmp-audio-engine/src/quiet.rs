@@ -180,7 +180,7 @@ impl<M: Mute> Drop for Quiet<M> {
 }
 
 #[cfg(all(windows, feature = "device"))]
-pub use endpoint::{give_back, Endpoint};
+pub use endpoint::{give_back, give_back_now, Endpoint};
 
 #[cfg(all(windows, feature = "device"))]
 mod endpoint {
@@ -238,6 +238,13 @@ mod endpoint {
             });
         if waiting.is_err() {
             WAITING.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// For when Windows is about to end BMP. The mute counts as undone by the user then.
+    pub fn give_back_now() {
+        for id in owed(|_| {}) {
+            Endpoint::by_id(&id).set(false);
         }
     }
 
@@ -356,6 +363,8 @@ mod endpoint {
 
 #[cfg(not(all(windows, feature = "device")))]
 pub fn give_back() {}
+#[cfg(not(all(windows, feature = "device")))]
+pub fn give_back_now() {}
 
 /// Nothing to mute on systems BMP does not capture on.
 #[cfg(not(all(windows, feature = "device")))]

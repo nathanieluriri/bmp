@@ -1249,7 +1249,13 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
             if let Some(c) = keys.take_media() {
                 native::press_media_key(c, !keys.state().idle);
             }
-            !keys.stopped()
+            if keys.stopped() {
+                bmp_audio_engine::Link::Ended
+            } else if keys.state().state == bmp_networking::SenderState::Live {
+                bmp_audio_engine::Link::Live
+            } else {
+                bmp_audio_engine::Link::Away
+            }
         });
         match started {
             Ok(l) => Some(l),

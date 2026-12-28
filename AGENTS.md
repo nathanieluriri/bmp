@@ -95,8 +95,8 @@ verified against and the oldest that satisfies `sdk: ^3.14.2`.
 ## 4. The gates and the numbers they are expected to produce
 
 ```sh
-cargo test --workspace                 # 233 passed / 0 failed
-                                       # bmp-common 26+33, bmp-audio-engine 82+25,
+cargo test --workspace                 # 234 passed / 0 failed
+                                       # bmp-common 26+33, bmp-audio-engine 83+25,
                                        # bmp-networking 36+19+10, bmp-bridge 1, bmp-cli 1
 cargo build --release -p bmp-cli       # warning-free
 (cd packages/bmp_bridge && flutter test)   # 50

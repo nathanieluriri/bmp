@@ -133,7 +133,7 @@ hand-rolled mDNS, `clap` 4.
 
 ```sh
 cargo build --workspace
-cargo test  --workspace          # 233 unit + integration tests
+cargo test  --workspace          # 234 unit + integration tests
 cargo build --release -p bmp-cli
 ```
 

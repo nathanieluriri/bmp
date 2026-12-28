@@ -2,7 +2,7 @@
 //! The windows workflow sets that up; see docs/TESTING.md.
 #![cfg(all(windows, feature = "device"))]
 
-use bmp_audio_engine::loopback::{Local, Loopback};
+use bmp_audio_engine::loopback::{Link, Local, Loopback};
 use bmp_audio_engine::quiet::{Endpoint, Mute};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +15,7 @@ fn the_output_is_muted_and_the_capture_still_hears() {
     let sink = taken.clone();
     let tap = Loopback::start(
         Box::new(move |pcm| sink.lock().unwrap().extend_from_slice(pcm)),
-        || true,
+        || Link::Live,
     )
     .unwrap();
     let listen = |what: &str, ms: u64| {
@@ -93,7 +93,7 @@ fn the_outputs_own_loopback_under_the_same_mute() {
 fn the_mute_is_left_alone_while_nothing_plays() {
     let taken = Arc::new(Mutex::new(0usize));
     let sink = taken.clone();
-    let tap = Loopback::start(Box::new(move |pcm| *sink.lock().unwrap() += pcm.len()), || true).unwrap();
+    let tap = Loopback::start(Box::new(move |pcm| *sink.lock().unwrap() += pcm.len()), || Link::Live).unwrap();
     tap.set_quiet(true);
     std::thread::sleep(Duration::from_secs(1));
     let mute = Endpoint::default_output();
@@ -118,7 +118,7 @@ fn a_mute_by_hand_is_got_around_as_well_and_stays() {
             let mut p = p.lock().unwrap();
             *p = pcm.iter().fold(*p, |a, s| a.max(s.abs()));
         }),
-        || true,
+        || Link::Live,
     )
     .unwrap();
     std::thread::sleep(Duration::from_secs(1));
@@ -172,16 +172,37 @@ fn a_mute_left_by_a_crash_is_given_back() {
 #[test]
 #[ignore = "needs a sound card"]
 fn the_sound_comes_back_when_the_other_side_ends_it() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let connected = Arc::new(AtomicBool::new(true));
-    let c = connected.clone();
-    let tap = Loopback::start(Box::new(|_| {}), move || c.load(Ordering::Relaxed)).unwrap();
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let link = Arc::new(AtomicUsize::new(0));
+    let c = link.clone();
+    let tap = Loopback::start(Box::new(|_| {}), move || {
+        [Link::Live, Link::Away, Link::Ended][c.load(Ordering::Relaxed)]
+    }).unwrap();
     tap.set_quiet(true);
     std::thread::sleep(Duration::from_secs(1));
     let mute = Endpoint::default_output();
     assert_eq!(mute.get(), Some(true));
-    connected.store(false, Ordering::Relaxed);
+    link.store(1, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(mute.get(), Some(false), "the phone is gone");
+    link.store(0, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(mute.get(), Some(true), "and back");
+    link.store(2, Ordering::Relaxed);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(mute.get(), Some(false));
     assert_eq!(tap.local(), Local::Audible);
+}
+
+#[test]
+#[ignore = "needs a sound card"]
+fn the_sound_comes_back_when_windows_shuts_down() {
+    let tap = Loopback::start(Box::new(|_| {}), || Link::Live).unwrap();
+    tap.set_quiet(true);
+    std::thread::sleep(Duration::from_secs(1));
+    let mute = Endpoint::default_output();
+    assert_eq!(mute.get(), Some(true));
+    bmp_audio_engine::quiet::give_back_now();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(mute.get(), Some(false), "and it is not muted again");
 }

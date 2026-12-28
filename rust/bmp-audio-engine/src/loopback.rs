@@ -24,6 +24,32 @@ pub enum Local {
     Refused,
 }
 
+/// What becomes of the captured sound, which decides whether this computer may be silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Live,
+    /// Nobody hears it at the moment.
+    Away,
+    Ended,
+}
+
+/// How long the other side may be gone before this computer is heard again. A hiccup
+/// of the Wi-Fi is no reason to play aloud.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether somebody hears the sound elsewhere, give or take [`GRACE`].
+#[derive(Default)]
+struct Heeded(Option<std::time::Instant>);
+
+impl Heeded {
+    fn now(&mut self, link: Link, now: std::time::Instant) -> bool {
+        if link == Link::Live {
+            self.0 = Some(now);
+        }
+        self.0.is_some_and(|last| now - last < GRACE)
+    }
+}
+
 /// What the capture thread shares with the outside.
 #[derive(Default)]
 struct Shared {
@@ -43,8 +69,8 @@ pub struct Loopback {
 
 impl Loopback {
     /// `idle` runs every 20 ms on the control thread, whether or not audio flows. The
-    /// capture ends, and gives the sound back, once it returns false.
-    pub fn start(on_pcm: OnPcm, idle: impl FnMut() -> bool + Send + 'static) -> BmpResult<Self> {
+    /// capture ends with [`Link::Ended`].
+    pub fn start(on_pcm: OnPcm, idle: impl FnMut() -> Link + Send + 'static) -> BmpResult<Self> {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         let thread = std::thread::Builder::new()
@@ -89,7 +115,7 @@ impl Drop for Loopback {
 const POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 #[cfg(not(feature = "device"))]
-fn run(_: OnPcm, _: impl FnMut() -> bool, shared: &Shared) {
+fn run(_: OnPcm, _: impl FnMut() -> Link, shared: &Shared) {
     let _ = (POLL, &shared.quiet_request, &shared.local, &shared.stop);
     if let Ok(mut e) = shared.error.lock() {
         *e = Some("this build cannot capture audio".into());
@@ -97,7 +123,7 @@ fn run(_: OnPcm, _: impl FnMut() -> bool, shared: &Shared) {
 }
 
 #[cfg(feature = "device")]
-fn run(mut on_pcm: OnPcm, mut idle: impl FnMut() -> bool, shared: &Shared) {
+fn run(mut on_pcm: OnPcm, mut idle: impl FnMut() -> Link, shared: &Shared) {
     use crate::quiet::{Endpoint, Heard, Mute, Quiet};
     use cpal::traits::StreamTrait;
     let heard = Arc::new(AtomicU8::new(0));
@@ -114,10 +140,13 @@ fn run(mut on_pcm: OnPcm, mut idle: impl FnMut() -> bool, shared: &Shared) {
     let mut answered = None;
     // The request for which the capture of programs has failed. A new one tries again.
     let mut hopeless = None;
+    let mut heeded = Heeded::default();
+    let mut heard_there = false;
+    let wish = |heard: bool| if heard { shared.quiet_request.load(Ordering::Relaxed) } else { 0 };
     crate::quiet::give_back();
     while !shared.stop.load(Ordering::Relaxed) {
         let broken = Arc::new(AtomicBool::new(false));
-        let request = shared.quiet_request.load(Ordering::Relaxed);
+        let request = wish(heard_there);
         let mut by_hand = Endpoint::default_output();
         let mut opened = Err(String::new());
         if hopeless != Some(request) && (request != 0 || by_hand.get() == Some(true)) {
@@ -144,13 +173,15 @@ fn run(mut on_pcm: OnPcm, mut idle: impl FnMut() -> bool, shared: &Shared) {
         let mut last_packet = None;
         while !shared.stop.load(Ordering::Relaxed) {
             std::thread::sleep(POLL);
-            if !idle() {
+            let link = idle();
+            if link == Link::Ended {
                 shared.stop.store(true, Ordering::Relaxed);
                 break;
             }
             ticks = ticks.wrapping_add(1);
             let now = std::time::Instant::now();
-            let request = shared.quiet_request.load(Ordering::Relaxed);
+            heard_there = heeded.now(link, now);
+            let request = wish(heard_there);
             let muted = || ticks.is_multiple_of(10) && by_hand.get() == Some(true);
             if opened.is_ok() && !programs && hopeless != Some(request) && (request != 0 || muted())
             {
@@ -321,6 +352,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_computer_is_only_silent_while_somebody_hears_it() {
+        let mut heeded = Heeded::default();
+        let start = std::time::Instant::now();
+        let at = |s| start + std::time::Duration::from_secs(s);
+        assert!(!heeded.now(Link::Away, at(0)), "it has never connected");
+        assert!(heeded.now(Link::Live, at(1)));
+        assert!(heeded.now(Link::Away, at(4)), "a hiccup");
+        assert!(!heeded.now(Link::Away, at(7)));
+        assert!(heeded.now(Link::Live, at(60)), "it is back");
+    }
+
+    #[test]
     fn every_layout_becomes_stereo() {
         assert_eq!(Shape::new(48_000, 1).convert(&[0.5, 0.25]), [0.5, 0.5, 0.25, 0.25]);
         assert_eq!(Shape::new(48_000, 2).convert(&[0.5, 0.25]), [0.5, 0.25]);
@@ -341,7 +384,7 @@ mod tests {
         if crate::devices::default_device().is_some() {
             return;
         }
-        let l = Loopback::start(Box::new(|_| {}), || true).unwrap();
+        let l = Loopback::start(Box::new(|_| {}), || Link::Live).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(l.error().is_some());
     }

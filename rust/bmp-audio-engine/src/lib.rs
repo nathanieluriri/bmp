@@ -47,7 +47,7 @@ pub use devices::{default_device, list_devices, select_device, DeviceInfo, Outpu
 pub use engine::{AudioEngine, DeviceStatus, EngineConfig, LocalSource};
 pub use generator::{Generator, Signal};
 pub use jitter::{JitterBuffer, JitterReport, Pulled, Push};
-pub use loopback::{Local, Loopback};
+pub use loopback::{Link, Local, Loopback};
 pub use mixer::{mix_into, MixStrategy, Mixer};
 pub use resample::Resampler;
 pub use sink::{
