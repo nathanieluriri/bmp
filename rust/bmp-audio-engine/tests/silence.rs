@@ -15,7 +15,7 @@ fn the_output_is_muted_and_the_capture_still_hears() {
     let sink = taken.clone();
     let tap = Loopback::start(
         Box::new(move |pcm| sink.lock().unwrap().extend_from_slice(pcm)),
-        || {},
+        || true,
     )
     .unwrap();
     let listen = |what: &str, ms: u64| {
@@ -93,7 +93,7 @@ fn the_outputs_own_loopback_under_the_same_mute() {
 fn the_mute_is_left_alone_while_nothing_plays() {
     let taken = Arc::new(Mutex::new(0usize));
     let sink = taken.clone();
-    let tap = Loopback::start(Box::new(move |pcm| *sink.lock().unwrap() += pcm.len()), || {}).unwrap();
+    let tap = Loopback::start(Box::new(move |pcm| *sink.lock().unwrap() += pcm.len()), || true).unwrap();
     tap.set_quiet(true);
     std::thread::sleep(Duration::from_secs(1));
     let mute = Endpoint::default_output();
@@ -118,7 +118,7 @@ fn a_mute_by_hand_is_got_around_as_well_and_stays() {
             let mut p = p.lock().unwrap();
             *p = pcm.iter().fold(*p, |a, s| a.max(s.abs()));
         }),
-        || {},
+        || true,
     )
     .unwrap();
     std::thread::sleep(Duration::from_secs(1));
@@ -167,4 +167,21 @@ fn a_mute_left_by_a_crash_is_given_back() {
     bmp_audio_engine::quiet::give_back();
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(mute.get(), Some(false));
+}
+
+#[test]
+#[ignore = "needs a sound card"]
+fn the_sound_comes_back_when_the_other_side_ends_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let connected = Arc::new(AtomicBool::new(true));
+    let c = connected.clone();
+    let tap = Loopback::start(Box::new(|_| {}), move || c.load(Ordering::Relaxed)).unwrap();
+    tap.set_quiet(true);
+    std::thread::sleep(Duration::from_secs(1));
+    let mute = Endpoint::default_output();
+    assert_eq!(mute.get(), Some(true));
+    connected.store(false, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(mute.get(), Some(false));
+    assert_eq!(tap.local(), Local::Audible);
 }

@@ -264,6 +264,7 @@ jobs:
             Listen the_output_is_muted_and_the_capture_still_hears
           }
           Listen a_mute_by_hand_is_got_around_as_well_and_stays
+          Listen the_sound_comes_back_when_the_other_side_ends_it
           Listen a_mute_left_by_a_crash_is_given_back
           Stop-Process $tone
           Listen the_mute_is_left_alone_while_nothing_plays

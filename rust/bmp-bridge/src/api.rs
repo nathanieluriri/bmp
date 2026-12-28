@@ -678,7 +678,6 @@ fn open_engine(cfg: EngineConfig) -> Result<AudioEngine, String> {
 /// the mix written out as WAV) which is how the pipeline is tested on a machine
 /// with no sound hardware.
 pub async fn start_hub(cfg: HubStartDto) -> Result<HubStateDto, String> {
-    bmp_audio_engine::quiet::give_back();
     let slot = hub_slot();
     {
         let guard = slot.lock().map_err(|_| "hub state poisoned".to_string())?;
@@ -886,6 +885,9 @@ pub(crate) fn end_hub() {
 /// Poll the hub screen. Never blocks, never fails.
 #[frb(sync)]
 pub fn hub_state() -> HubStateDto {
+    // The first thing the app asks for, so a mute left by a crash ends here.
+    static LAUNCH: std::sync::Once = std::sync::Once::new();
+    LAUNCH.call_once(bmp_audio_engine::quiet::give_back);
     match hub_slot().lock() {
         Ok(g) => match g.as_ref() {
             Some(hr) => snapshot(hr),
@@ -1111,7 +1113,6 @@ fn local_ip() -> Option<std::net::Ipv4Addr> {
 /// Find hubs by mDNS and by broadcast at once. Either one alone misses networks
 /// the other gets through.
 pub async fn scan_hubs(timeout_ms: u64) -> Result<Vec<FoundHubDto>, String> {
-    bmp_audio_engine::quiet::give_back();
     let window = Duration::from_millis(timeout_ms.max(200));
     let mut targets = vec![SocketAddr::from(([255, 255, 255, 255], DEFAULT_PORT))];
     if let Some(ip) = local_ip() {
@@ -1248,6 +1249,7 @@ pub async fn start_source(cfg: SourceStartDto) -> Result<SourceStateDto, String>
             if let Some(c) = keys.take_media() {
                 native::press_media_key(c, !keys.state().idle);
             }
+            !keys.stopped()
         });
         match started {
             Ok(l) => Some(l),
